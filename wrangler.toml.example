@@ -1,0 +1,16 @@
+# Copy to wrangler.toml and fill in the ids from your own Cloudflare account.
+# The live deployment used the CLI instead:
+#   npx wrangler@3 pages deploy . --project-name <project> --branch main
+
+name = "artdar"
+compatibility_date = "2026-12-01"
+pages_build_output_dir = "."
+
+[[d1_databases]]
+binding = "DB"                 # must stay "DB": the code reads env.DB
+database_name = "artdar"
+database_id = "<your-d1-database-id>"
+
+[[kv_namespaces]]
+binding = "SESSIONS"           # must stay "SESSIONS": the code reads env.SESSIONS
+id = "<your-kv-namespace-id>"

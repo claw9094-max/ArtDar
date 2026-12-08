@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>ArtDar — حساب التخزين</title>
+<style>
+  :root{ --bg:#f1f1ec; --surface:#fff; --line:#e3e3da; --ink:#22241d; --ink3:#7a7d6f; --olive:#aab96b; --r:18px; }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15.5px/1.6 "IBM Plex Sans Arabic",system-ui,-apple-system,"Segoe UI",sans-serif}
+  .wrap{max-width:520px;margin:0 auto;padding:22px 16px 60px}
+  h1{font-size:19px;margin:0 0 4px}
+  p.sub{color:var(--ink3);margin:0 0 18px;font-size:13.5px}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:18px;margin-bottom:14px}
+  .row{display:flex;align-items:center;gap:10px}
+  .grow{flex:1}
+  b{font-size:16px}
+  .hint{color:var(--ink3);font-size:13.5px;margin:10px 0 0}
+  button{border:0;border-radius:14px;padding:13px 16px;font:inherit;font-weight:600;cursor:pointer;width:100%;margin-top:12px}
+  .primary{background:var(--olive);color:#1d2113}
+  .tonal{background:#ecefe2;color:#3a3f2c}
+  .state{font-size:13.5px;color:var(--ink3);margin-top:8px}
+  .ok{color:#4f6b25;font-weight:600}
+  .bad{color:#a33;font-weight:600}
+  code{background:#f4f4ee;padding:1px 6px;border-radius:6px;font-size:12.5px;direction:ltr;display:inline-block}
+  .urow{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+  .urow:first-child{border-top:0}
+  .urow .who{flex:1;min-width:0}
+  .urow .who b{display:block;font-size:14.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .urow .who span{font-size:12.5px;color:var(--ink3);direction:ltr;display:block;overflow:hidden;text-overflow:ellipsis}
+  .urow button{width:auto;margin:0;padding:9px 12px;font-size:13px;background:#f7ecec;color:#8d2f2f}
+  .chip{font-size:12px;padding:2px 8px;border-radius:999px;background:#ecefe2;color:#4f6b25}
+  .chip.off{background:#f3eaea;color:#8d2f2f}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>حساب التخزين</h1>
+  <p class="sub">الصفحة دي للمالك بس. من هنا بنربط حساب جوجل اللي هيشيل ملفات التطبيق.</p>
+
+  <div class="card">
+    <div class="row">
+      <div class="grow">
+        <b>حساب جوجل للتخزين</b>
+        <div class="state" id="state">بنسأل…</div>
+      </div>
+    </div>
+    <p class="hint">ده الحساب اللي كل صور ومرفقات المستخدمين بتتحفظ جوه الدرايف بتاعه. مفيش حد بيشوفه ولا بيوصل له. التوكن بيتخزن على السيرفر بس، ومش بيظهر في المتصفح.</p>
+    <button class="primary" id="connect" style="display:none" onclick="connect()">اربط حساب التخزين</button>
+    <button class="tonal" id="drop" style="display:none" onclick="drop()">افصل الحساب</button>
+    <button class="primary" id="recon" style="display:none" onclick="recon()">رجّع الربط بحساب جوجل</button>
+  </div>
+
+  <div class="card" id="alertsCard" style="display:none">
+    <div class="row"><div class="grow"><b>التنبيهات</b></div><span class="chip off" id="alertsBadge" style="display:none">مش اتبعتت</span></div>
+    <div class="state" id="alertsWarn" style="display:none"></div>
+    <div id="alertsList"></div>
+    <p class="hint">كل حساب جديد بيبعت تنبيه على إيميل حساب التخزين. لو الإرسال فشل، السبب بيظهر هنا — مش في صف محدش بيشوفه.</p>
+  </div>
+
+  <div class="card">
+    <b>حسابات المستخدمين</b>
+    <div class="state" id="users">—</div>
+    <div id="list"></div>
+    <p class="hint">المستخدمين بيدخلوا بـ <code>openid email</code> بس — من غير أي صلاحية على الدرايف بتاعهم. لما تشيل حساب، جلساته بتتقفل وشغله بيروح للسلة، مش بيتمسح خالص.</p>
+  </div>
+</div>
+<script>
+const disp = (id, on) => { const n = document.getElementById(id); if (n) n.style.display = on ? 'block' : 'none'; };
+async function load(){
+  const el = document.getElementById('state');
+  try{
+    const r = await fetch('/api/owner/status', { cache:'no-store' });
+    const j = await r.json();
+    if (!r.ok) throw new Error((j && j.error) || ('http' + r.status));
+    /* the public status says only whether a connection exists; the account's own details
+       come from the owner-only endpoint, so a stranger reading status learns nothing */
+    let me = null;
+    try{ const mr = await fetch('/api/owner/me', { cache:'no-store' }); if (mr.ok) me = await mr.json(); }catch(e){}
+    document.getElementById('users').textContent = me ? ((me.users || 0) + ' حساب نشط') : '—';
+    if (j.connected){
+      el.innerHTML = '<span class="ok">متصل</span>' + (me && me.email ? ' — ' + esc(me.email) : '');
+      disp('connect', false); disp('recon', false); disp('drop', true);
+    } else {
+      el.innerHTML = '<span class="bad">مش متصل</span>' + (j.hasToken ? ' (فيه توكن بدون صف)' : '');
+      disp('connect', false); disp('drop', false);
+      /* the setup code is spent after the first connect, so the way back is his own Google
+         account. The reconnect button comes first; the code button only appears if the
+         server says no connection was ever made */
+      disp('recon', true);
+    }
+  }catch(e){
+    el.innerHTML = '<span class="bad">تعذر القراءة</span> — ' + (e.message || e);
+  }
+}
+async function recon(){
+  const el = document.getElementById('state');
+  const r = await fetch('/api/owner/reconnect', { cache:'no-store' });
+  const j = await r.json().catch(() => ({}));
+  if (j && j.url){ location.assign(j.url); return; }
+  if (r.status === 409){
+    disp('recon', false); disp('connect', true);
+    el.innerHTML = '<span class="bad">مفيش حساب مربوط قبل كده</span> — اربط بكود التهيئة.';
+    return;
+  }
+  el.innerHTML = '<span class="bad">مش هينفع الربط</span> — ' + esc((j && j.error) || ('http' + r.status));
+}
+const SETUP_WHY = {
+  setup_not_configured: 'السيرفر مش متظبط بكود تهيئة، فالربط مقفول.',
+  owner_exists: 'فيه حساب تخزين مربوط بالفعل، والمسار ده اتقفل.',
+  setup_used: 'كود التهيئة استُخدم خلاص. لو محتاج تربط تاني، لازم كود جديد.',
+  setup_code_required: 'محتاج كود التهيئة في اللينك: /owner?code=…',
+  setup_code_wrong: 'كود التهيئة غلط.'
+};
+async function connect(){
+  const code = new URLSearchParams(location.search).get('code') || '';
+  const r = await fetch('/api/owner/start?code=' + encodeURIComponent(code), { cache:'no-store' });
+  const j = await r.json().catch(() => ({}));
+  if (j && j.url){ location.assign(j.url); return; }
+  const el = document.getElementById('state');
+  const why = SETUP_WHY[(j && j.error) || ''] || ((j && j.error) || ('http' + r.status));
+  el.innerHTML = '<span class="bad">مش هينفع الربط</span> — ' + esc(why);
+  if (code) history.replaceState(null, '', location.pathname);
+}
+async function drop(){
+  if (!confirm('هتفصل حساب التخزين؟ الملفات نفسها مش هتتمسح.')) return;
+  const r = await fetch('/api/owner/disconnect', { method:'POST' });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401){
+    alert('الجلسة دي مش جلسة المالك، أو خلصت. الفصل محتاج تسجيل دخول بحساب جوجل بتاع التخزين.');
+    load();
+    return;
+  }
+  alert(j.ok ? 'اتفصل' + (j.revoked ? ' واتلغى من جوجل' : ' (جوجل مارفضش الإلغاء)') : 'فشل');
+  load();
+}
+const esc = (t) => String(t == null ? '' : t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function people(){
+  const list = document.getElementById('list');
+  try{
+    const r = await fetch('/api/owner/users', { cache:'no-store' });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401){
+      list.innerHTML = '<p class="hint">قائمة الحسابات بتظهر للمالك بعد ما يربط حساب التخزين من الجهاز ده.</p>';
+      return;
+    }
+    if (!r.ok) throw new Error((j && j.error) || ('http' + r.status));
+    const us = (j && j.users) || [];
+    if (!us.length){ list.innerHTML = '<p class="hint">مفيش حسابات لسه.</p>'; return; }
+    list.innerHTML = us.map(u => {
+      const on = u.status === 'active';
+      return '<div class="urow"><div class="who"><b>' + esc(u.name || 'بدون اسم') + '</b><span>' + esc(u.email) + '</span></div>' +
+        '<span class="chip' + (on ? '' : ' off') + '">' + (on ? 'نشط' : 'موقوف') + '</span>' +
+        (on ? '<button onclick="removeUser(\'' + esc(u.id) + '\',\'' + esc(u.email) + '\')">شيل الوصول</button>' : '') +
+        '</div>';
+    }).join('');
+  }catch(e){ list.innerHTML = '<p class="hint">تعذر قراءة الحسابات — ' + esc(e.message || e) + '</p>'; }
+}
+async function removeUser(id, email){
+  if (!confirm('هتشيل وصول ' + email + '؟ شغله هيروح للسلة، ومش بيتمسح خالص.')) return;
+  const r = await fetch('/api/owner/remove', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ userId: id }) });
+  const j = await r.json().catch(() => ({}));
+  if (j && j.ok) alert('اتشال. الجلسات اللي اتقفلت: ' + (j.sessionsDeleted || 0) + ' — السجلات في السلة: ' + (j.recordsSoftDeleted || 0));
+  else alert('مش اتشال: ' + ((j && j.error) || r.status));
+  
+const WHY = {
+  no_sender_configured: 'مفيش مرسل إيميل متظبط على السيرفر (Resend أو Webhook)، فالتنبيه اتسجل ومش اتبعت.',
+  no_owner_connected: 'مفيش حساب تخزين مربوط وقت الحساب ما اتفتح، فمكنش فيه إيميل يتبعت عليه.',
+  no_owner_token: 'حساب التخزين مربوط لكن التوكن مش موجود، فمش قادر أوصل للدرايف.',
+  storage_not_connected: 'حساب التخزين مش متصل، فمش قادر أرفع الملفات.'
+};
+function whyText(e){
+  const k = String(e || '');
+  if (WHY[k]) return WHY[k];
+  if (k.startsWith('resend_')) return 'Resend رفض الإرسال: ' + k.slice(7);
+  if (k.startsWith('webhook_')) return 'الويب هوك رفض: ' + k.slice(8);
+  if (k.startsWith('send_failed')) return 'الإرسال فشل: ' + k.slice(12);
+  if (k.startsWith('drive_')) return 'الدرايف رفض العملية: ' + k;
+  if (k.startsWith('refresh_failed')) return 'توكن حساب التخزين مرفوض من جوجل: ' + k;
+  return k || 'بدون سبب مسجل';
+}
+function when(t){
+  if (!t) return '';
+  const d = Math.round((Date.now() - t) / 60000);
+  if (d < 1) return 'الآن';
+  if (d < 60) return 'قبل ' + d + ' دقيقة';
+  const h = Math.round(d / 60);
+  if (h < 24) return 'قبل ' + h + ' ساعة';
+  return 'قبل ' + Math.round(h / 24) + ' يوم';
+}
+async function alerts(){
+  const card = document.getElementById('alertsCard');
+  try{
+    const r = await fetch('/api/owner/alerts', { cache:'no-store' });
+    if (r.status === 401) return;                    /* signed-out owner: the card stays hidden */
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((j && j.error) || ('http' + r.status));
+    const list = (j && j.alerts) || [];
+    if (!list.length) return;
+    card.style.display = 'block';
+    const failed = list.filter(a => a.status !== 'sent');
+    if (failed.length){
+      document.getElementById('alertsBadge').style.display = 'inline-block';
+      document.getElementById('alertsBadge').textContent = failed.length + ' مش اتبعتت';
+      const w = document.getElementById('alertsWarn');
+      w.style.display = 'block';
+      w.innerHTML = '<span class="bad">' + failed.length + ' تنبيه مااتبعش.</span> آخر واحد: ' + esc(whyText(failed[0].error));
+    }
+    document.getElementById('alertsList').innerHTML = list.slice(0, 6).map(a => {
+      const ok = a.status === 'sent';
+      return '<div class="urow"><div class="who"><b>' + esc(a.subject || a.kind) + '</b><span>' + esc((a.to_email || 'بدون مستلم') + ' — ' + when(a.created_at) + (ok ? '' : ' — ' + whyText(a.error))) + '</span></div>' +
+        '<span class="chip' + (ok ? '' : ' off') + '">' + (ok ? 'اتبعت' : 'فشل') + '</span></div>';
+    }).join('');
+  }catch(e){ /* a broken alert feed must never break the owner screen */ }
+}
+load(); people(); alerts();
+}
+const q = new URLSearchParams(location.search);
+if (q.get('owner') === 'ok') setTimeout(() => { document.getElementById('state').innerHTML = '<span class="ok">تم الربط</span>'; }, 0);
+if (q.get('owner') === 'taken') setTimeout(() => { document.getElementById('state').innerHTML = '<span class="bad">الحساب ده مش المالك</span>'; }, 0);
+if (q.get('owner') === 'reconnected') setTimeout(() => { document.getElementById('state').innerHTML = '<span class="ok">رجع الربط</span>'; }, 0);
+if (q.get('owner') === 'not_owner') setTimeout(() => { document.getElementById('state').innerHTML = '<span class="bad">الحساب ده مش حساب التخزين</span>'; }, 0);
+if (q.get('owner') === 'no_owner') setTimeout(() => { document.getElementById('state').innerHTML = '<span class="bad">مفيش حساب تخزين مربوط قبل كده</span>'; }, 0);
+if (q.get('owner') === 'email_unverified') setTimeout(() => { document.getElementById('state').innerHTML = '<span class="bad">إيميل الحساب مش متأكد منه عند جوجل</span>'; }, 0);
+
+const WHY = {
+  no_sender_configured: 'مفيش مرسل إيميل متظبط على السيرفر (Resend أو Webhook)، فالتنبيه اتسجل ومش اتبعت.',
+  no_owner_connected: 'مفيش حساب تخزين مربوط وقت الحساب ما اتفتح، فمكنش فيه إيميل يتبعت عليه.',
+  no_owner_token: 'حساب التخزين مربوط لكن التوكن مش موجود، فمش قادر أوصل للدرايف.',
+  storage_not_connected: 'حساب التخزين مش متصل، فمش قادر أرفع الملفات.'
+};
+function whyText(e){
+  const k = String(e || '');
+  if (WHY[k]) return WHY[k];
+  if (k.startsWith('resend_')) return 'Resend رفض الإرسال: ' + k.slice(7);
+  if (k.startsWith('webhook_')) return 'الويب هوك رفض: ' + k.slice(8);
+  if (k.startsWith('send_failed')) return 'الإرسال فشل: ' + k.slice(12);
+  if (k.startsWith('drive_')) return 'الدرايف رفض العملية: ' + k;
+  if (k.startsWith('refresh_failed')) return 'توكن حساب التخزين مرفوض من جوجل: ' + k;
+  return k || 'بدون سبب مسجل';
+}
+function when(t){
+  if (!t) return '';
+  const d = Math.round((Date.now() - t) / 60000);
+  if (d < 1) return 'الآن';
+  if (d < 60) return 'قبل ' + d + ' دقيقة';
+  const h = Math.round(d / 60);
+  if (h < 24) return 'قبل ' + h + ' ساعة';
+  return 'قبل ' + Math.round(h / 24) + ' يوم';
+}
+async function alerts(){
+  const card = document.getElementById('alertsCard');
+  try{
+    const r = await fetch('/api/owner/alerts', { cache:'no-store' });
+    if (r.status === 401) return;                    /* signed-out owner: the card stays hidden */
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((j && j.error) || ('http' + r.status));
+    const list = (j && j.alerts) || [];
+    if (!list.length) return;
+    card.style.display = 'block';
+    const failed = list.filter(a => a.status !== 'sent');
+    if (failed.length){
+      document.getElementById('alertsBadge').style.display = 'inline-block';
+      document.getElementById('alertsBadge').textContent = failed.length + ' مش اتبعتت';
+      const w = document.getElementById('alertsWarn');
+      w.style.display = 'block';
+      w.innerHTML = '<span class="bad">' + failed.length + ' تنبيه مااتبعش.</span> آخر واحد: ' + esc(whyText(failed[0].error));
+    }
+    document.getElementById('alertsList').innerHTML = list.slice(0, 6).map(a => {
+      const ok = a.status === 'sent';
+      return '<div class="urow"><div class="who"><b>' + esc(a.subject || a.kind) + '</b><span>' + esc((a.to_email || 'بدون مستلم') + ' — ' + when(a.created_at) + (ok ? '' : ' — ' + whyText(a.error))) + '</span></div>' +
+        '<span class="chip' + (ok ? '' : ' off') + '">' + (ok ? 'اتبعت' : 'فشل') + '</span></div>';
+    }).join('');
+  }catch(e){ /* a broken alert feed must never break the owner screen */ }
+}
+load(); people(); alerts();
+</script>
+</body>
+</html>

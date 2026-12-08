@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f1f1ec">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ArtDar Robot">
+<title>ArtDar Robot — استوديو محتوى ArtDar</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/favicon.png">
+<link rel="icon" sizes="512x512" href="icons/logo-512.png">
+<link rel="apple-touch-icon" href="icons/apple-touch.png">
+<style>html,body{margin:0;background:#f1f1ec}</style>
+<link rel="stylesheet" href="__ASSET_BASE__app.css">
+</head>
+<body>
+<div id="boot" style="position:fixed;inset:0;z-index:99;display:grid;place-items:center;background:#f1f1ec;color:#6c6f63;font:600 15px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;text-align:center;padding:24px">بيحمّل ArtDar Robot…</div>
+<script>
+window.__bootFail = function(msg){
+  var b = document.getElementById('boot');
+  if (b) { b.innerHTML = '<div style="max-width:520px">مش عارف يفتح التطبيق.<br><span style="font-size:12px;opacity:.75;direction:ltr;display:block;margin-top:10px">' + msg + '</span></div>'; }
+};
+window.addEventListener('error', function(e){ try { window.__bootFail((e.message||'error') + ' @' + (e.lineno||0)); } catch(x){} });
+</script>
+<div class="app"><div id="view"></div></div>
+<div class="backdrop" id="backdrop" onclick="A.closeSheet()"></div>
+<div class="sheet" id="sheet"></div>
+<div class="lightbox" id="lightbox"></div>
+<div id="overlay"></div>
+<script>window.ARTDAR_LOGO_SRC="icons/logo-256.png";window.ARTDAR_LOGO_CANVAS_SRC="logo/artdar-logo.jpg";window.ARTDAR_EMBLEM_SRC="logo/emblem.png";</script>
+<script>window.APP_BUILD="__BUILD__";</script>
+<script src="__ASSET_BASE__app.js"></script>
+</body>
+</html>
