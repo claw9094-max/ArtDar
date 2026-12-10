@@ -307,7 +307,12 @@ function serverMediaSrc(m){
        and the device cache key are all that same id. The serverId/driveId preferences and
        the fallbacks they needed are gone on purpose: three ids for one image is what moved
        the failure around for a whole night. */
-    const pick = (typeof m.id === 'string' && m.id) || '';
+    let pick = (typeof m.id === 'string' && m.id) || '';
+    /* a studio item carries its own ci- id and points at the stored picture through driveId
+       (m-…). Asking the server for the ci- id answered 502 on every device but the one that
+       still had the picture cached, so the studio showed empty frames. */
+    if (!(typeof isServerMediaId === 'function' && isServerMediaId(pick)) && typeof m.driveId === 'string'
+        && typeof isServerMediaId === 'function' && isServerMediaId(m.driveId)) pick = m.driveId;
     if (!pick) return '';
     if (typeof isServerMediaId === 'function' && isServerMediaId(pick)) return '/api/media/' + encodeURIComponent(pick);
     /* a Google file id: the Worker streams it from the owner's Drive, so it paints the same

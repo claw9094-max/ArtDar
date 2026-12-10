@@ -44,7 +44,7 @@ html=(tpl.replace('__ASSET_BASE__',asset).replace('__BUILD__',stamp))
 # reachable, the page simply never applied it. Inlining removes the request, the relative
 # path, the cache entry and the worker from that failure entirely - if the HTML arrives, the
 # app is styled. The versioned file is still written for anything that asks for it.
-_html_link='<link rel="stylesheet" href="'+asset+'app.css">'
+_html_link='<link rel="stylesheet" href="'+asset+'app.css" onerror="window.__cssFail&&window.__cssFail()">'
 if os.environ.get('INLINE','0')=='0':
     pass  # INLINE=0 keeps the external stylesheet, for isolating the inlining change only
 elif _html_link in html:
@@ -160,7 +160,7 @@ put(dep+'/_headers', """/a/*
 put(dep+'/ping.html', 'ok build:'+stamp+'\n')
 put(dep+'/version.txt', 'ok build:'+stamp+'\n')
 
-sw = '''const V='__V__';
+sw = r'''const V='__V__';
 const CORE=['/','/manifest.webmanifest'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open('shell-'+V).then(c => c.addAll(CORE).catch(()=>{})).then(() => self.skipWaiting()));

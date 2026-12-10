@@ -1067,7 +1067,8 @@ Object.assign(A, {
       toast(r.why === 'conflict' ? 'حد تاني كان بيعدّل في نفس اللحظة — جرب تاني' : 'المزامنة مش راضية تكمل، جرب تاني');
       render(); return;
     }
-    const s = r.stats, bits = [];
+    /* the API pull answers {ok, source:'api'} with no stats: that is a finished sync too */
+    const s = r.stats || {}, bits = [];
     if (s.fromRemote) bits.push(s.fromRemote + ' جديد');
     if (s.conflicts) bits.push(s.conflicts + ' اتحل');
     if (s.removed) bits.push(s.removed + ' اتمسح');
@@ -1093,7 +1094,7 @@ Object.assign(A, {
     });
   },
   clearAllPrev(){
-    const n = Sync.prevCount();
+    const n = A.prevCount();
     if (!n){ toast('مفيش نسخ سابقة محفوظة'); return; }
     confirmSheet('مسح كل النسخ السابقة', 'هيتشال ' + n + ' نسخة سابقة محفوظة في كل المشاريع والبوستات. النسخ الحالية مش هتتأثر، ومفيش صور أو ملفات هتتمسح.', 'امسح ' + n, () => {
       [...(DB.projects || []), ...(DB.posts || []), ...(DB.carousels || [])].forEach(r => {

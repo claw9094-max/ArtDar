@@ -5,6 +5,7 @@ import { envReady, fail, json, KV, rand } from '../../_lib/core.js';
 import { currentUser } from '../../_lib/user.js';
 import { trashFile, ownerAccessToken, ownerUnavailable } from '../../_lib/drive.js';
 import { one, run, now } from '../../_lib/db.js';
+import { foreignId, ownsDriveFile } from '../../_lib/owns.js';
 
 export async function onRequestGet({ request, env, params }){
   if (!envReady(env) || !env.DB) return fail(500, 'not_configured');
@@ -47,6 +48,9 @@ export async function onRequestGet({ request, env, params }){
     const tKey = 'mthumb:' + id;
     try {
       const hit = await KV(env).getWithMetadata(tKey, { type: 'arrayBuffer' });
+      /* one KV namespace holds every account's thumbs: an id that belongs to someone else is
+         answered exactly like a missing one */
+      if (hit && hit.value && await foreignId(env, id, uid, hit.metadata)) return fail(404, 'not_found');
       if (hit && hit.value){
         return new Response(hit.value, {
           status: 200,
@@ -67,6 +71,10 @@ export async function onRequestGet({ request, env, params }){
     if (!row.drive_file_id) return fail(404, 'no_file');
   } else if (!/^[A-Za-z0-9_-]{10,200}$/.test(id)){
     return fail(400, 'bad_id');
+  } else if (!(await ownsDriveFile(env, id, uid))){
+    /* a raw Google file id is read with the owner token, which reaches every account's
+       files: only a file one of the caller's own records points at is served */
+    return fail(404, 'not_found');
   }
   const fileId = row ? row.drive_file_id : id;
   const wantThumb = new URL(request.url).searchParams.get('thumb') === '1';
@@ -110,7 +118,7 @@ export async function onRequestGet({ request, env, params }){
             const buf = await tRes.arrayBuffer();
             const tMime = tRes.headers.get('content-type') || 'image/jpeg';
             if (buf.byteLength > 0 && buf.byteLength <= 512 * 1024){
-              try { await KV(env).put('mthumb:' + id, buf, { metadata: { mime: tMime } }); } catch (e) {}
+              try { await KV(env).put('mthumb:' + id, buf, { metadata: { mime: tMime, uid } }); } catch (e) {}
             }
             return new Response(buf, {
               status: 200,
@@ -153,8 +161,12 @@ export async function onRequestDelete({ request, env, params }){
   const id = String((params && params.id) || '');
   if (!id) return fail(400, 'id_required');
   /* the thumb is cleared before the row lookup on purpose: an id with no row under this
-     account used to return 404 straight away and leave its KV thumb behind for good */
-  try { await KV(env).delete('mthumb:' + id); } catch (e) {}
+     account used to return 404 straight away and leave its KV thumb behind for good.
+     It is still never someone else's: an id another account holds is left alone. */
+  try {
+    const t = await KV(env).getWithMetadata('mthumb:' + id, { type: 'arrayBuffer' });
+    if (t && t.value && !(await foreignId(env, id, me.id, t.metadata))) await KV(env).delete('mthumb:' + id);
+  } catch (e) {}
   const row = await one(env.DB, 'SELECT id, drive_file_id FROM media WHERE id = ? AND user_id = ?', id, me.id);
   if (!row) return fail(404, 'not_found');
   let trashed = false, why = '';

@@ -79,7 +79,7 @@ export async function onRequestPost({ request, env }){
     if (thumb && typeof thumb !== 'string' && thumb.size > 0 && thumb.size <= MAX_THUMB){
       try {
         await KV(env).put('mthumb:' + id, await thumb.arrayBuffer(), {
-          metadata: { mime: thumb.type || 'image/jpeg' }
+          metadata: { mime: thumb.type || 'image/jpeg', uid: me.id }
         });
       } catch (e) {}
     }
