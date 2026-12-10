@@ -1792,7 +1792,7 @@ function viewStudio(){
         const body = it.kind === 'video'
           ? (th
               ? `<img src="${imgSrc(th)}" alt="">`
-              : `<div class="stph stvid">${icon('video',20)}<b>${esc(d0 || 'فيديو')}</b></div>`)
+              : `<div class="stph stvid"></div>`)
           : (th ? `<img src="${th}" alt="" >` : (it.m && it.m.driveId ? `<div class="stph imghold" data-mid="${it.m.id}"></div>` : `<div class="stph">${icon('cloud',18)}</div>`));
         return `
         <div class="stcard" onpointerdown="studioTileStart(event)" onpointerup="studioTileEnd(event,'${it.id}')">
