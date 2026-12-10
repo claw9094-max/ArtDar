@@ -1,5 +1,6 @@
 import json, os, time, shutil
-base='/downloads/app'
+base=os.environ.get('SRC') or os.path.dirname(os.path.abspath(__file__))
+WORK=os.environ.get('WORK') or '/tmp/artdar-build'
 stamp=str(int(time.time()))
 import re, base64
 def extract_fonts(css_text, prefix, outdir):
@@ -17,7 +18,7 @@ def extract_fonts(css_text, prefix, outdir):
         open(os.path.join(outdir,name),'wb').write(base64.b64decode(um.group(1)))
         return '@font-face{'+block.replace(um.group(0), f"url(fonts/{name})")+'}'
     return re.sub(r"@font-face\{([^}]*)\}", repl, css_text)
-_fdir='/downloads/_fonts_tmp'
+_fdir=WORK+'/_fonts_tmp'
 shutil.rmtree(_fdir, ignore_errors=True)
 css=extract_fonts(open(f'{base}/styles.css',encoding='utf-8').read(),'a',_fdir)+'\n'+extract_fonts(open(f'{base}/fonts-src.css',encoding='utf-8').read(),'p',_fdir)
 # default build = the three tabs only, no gate, no clients module.
@@ -57,10 +58,10 @@ def put(path, data, binary=False):
         fh.write(data)
 
 # local (file:// testing) tree
-put(f'/downloads/{asset}app.css', css); put(f'/downloads/{asset}app.js', js)
-put('/downloads/bashmohandes.html', html)
+put(f'{WORK}/{asset}app.css', css); put(f'{WORK}/{asset}app.js', js)
+put(WORK+'/bashmohandes.html', html)
 for f in os.listdir(_fdir):
-    put(f'/downloads/{asset}fonts/'+f, open(_fdir+'/'+f,'rb').read(), True)
+    put(f'{WORK}/{asset}fonts/'+f, open(_fdir+'/'+f,'rb').read(), True)
 # one master logo in the repo; every icon and mark below is derived from it here,
 # so the next logo change is one file (app/logo/master.jpg)
 from PIL import Image
@@ -125,10 +126,10 @@ manifest={
    {"src":"icons/logo-512-maskable.png","sizes":"512x512","type":"image/png","purpose":"maskable"}
  ]
 }
-put('/downloads/manifest.webmanifest', json.dumps(manifest, ensure_ascii=False, indent=1))
+put(WORK+'/manifest.webmanifest', json.dumps(manifest, ensure_ascii=False, indent=1))
 
 # deploy tree
-dep=os.environ.get('OUT') or ('/downloads/preview' if preview else '/downloads/deploy')
+dep=os.environ.get('OUT') or (WORK+'/preview' if preview else WORK+'/deploy')
 put(f'{dep}/{asset}app.css', css); put(f'{dep}/{asset}app.js', js)
 put(dep+'/index.html', html)
 for f in os.listdir(_fdir):
@@ -210,7 +211,7 @@ self.addEventListener('fetch', e => {
 put(dep+'/sw.js', sw)
 
 # clean old asset folders
-for root in ['/downloads/a', dep+'/a']:
+for root in [WORK+'/a', dep+'/a']:
     if os.path.isdir(root):
         for d in os.listdir(root):
             if d != stamp: shutil.rmtree(os.path.join(root,d), ignore_errors=True)
