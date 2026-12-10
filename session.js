@@ -80,19 +80,23 @@ const Session = {
   async token(){
     if (Drive.mock()) return 'mock';
     if (Drive.token && Date.now() < Drive.exp) return Drive.token;
+    /* a refused token is not retried on every paint: sign-in is identity only, so the per-user
+       Google token normally does not exist, and asking for it once per picture put 170 POSTs
+       into one page life. One attempt a minute is enough to notice a real change. */
+    if (this.refused && Date.now() < (this.refusedUntil || 0)) return null;
     if (this.serverAuth() && this.sid()){
       try {
-        const r = await fetch('/api/token', { method:'POST', headers:{ 'x-artdar-session': this.sid() } });
+        const r = await fetch('/api/token', { method:'POST', headers:{ 'x-artdar-user': this.sid() } });
         const j = await r.json().catch(() => ({}));
         if (r.status === 401) throw new Error((j && j.error) || 'invalid_grant');
         if (!r.ok || !j || !j.access_token) throw new Error((j && j.error) || 'no-token');
         Drive.token = j.access_token;
         Drive.exp = Date.now() + Math.max(60, (j.expires_in || 3600) - 60) * 1000;
-        this.refused = false; this.lastError = '';
+        this.refused = false; this.refusedUntil = 0; this.lastError = '';
         return Drive.token;
       } catch(e){
         Drive.token = null; Drive.exp = 0;
-        this.refused = true;
+        this.refused = true; this.refusedUntil = Date.now() + 60000;
         this.lastError = String((e && e.message) || e);
         /* A missing per-user Google token is normal here: sign-in is identity only, and the
            Worker holds the owner token that does the storing. Only the legacy Google path needs
@@ -142,7 +146,7 @@ const Session = {
     try { render(); } catch(e){}
     if (this.serverAuth()){
       try {
-        const r = await fetch('/api/start');
+        const r = await fetch('/api/auth/start');
         const j = await r.json().catch(() => ({}));
         if (!r.ok || !j || !j.url) throw new Error((j && j.error) || 'start_failed');
         location.assign(j.url);
@@ -184,14 +188,24 @@ const Session = {
           <button class="iconbtn plain" onclick="A.closeSheet()">${icon('close',20)}</button></div>
         <p class="hint" style="margin:0 0 12px">${esc(why)}. لو خرجت دلوقتي الحاجات دي مش هتوصل لحسابك، وهتفضل على الجهاز ده بس.</p>
         <div class="row" style="gap:8px">
-          <button class="btn tonal grow" onclick="A.closeSheet()">سيبها</button>
+          <button class="btn tonal grow" onclick="A.closeSheet()">رجوع</button>
           <button class="btn primary grow" onclick="A.closeSheet();Session.retryPass()">جرّب تاني</button>
-        </div>`);
+        </div>
+        <button class="btn ghost block" style="margin-top:10px" onclick="A.closeSheet();Session.signOutAnyway()">اخرج على أي حال</button>
+        <p class="hint" style="margin-top:8px">«اخرج على أي حال» بيسيب كل حاجة على الجهاز ده زي ما هي، ومش بيمسح حاجة.</p>`);
       return;
     }
+    return this._finishSignOut();
+  },
+
+  /* the guard is there so a sign-out cannot lose an upload; it must not become a locked
+     door. This is the same sign-out, with the device copy left exactly as it is. */
+  async signOutAnyway(){ return this._finishSignOut(); },
+
+  async _finishSignOut(){
     try {
       if (this.serverAuth() && this.sid()){
-        await fetch('/api/logout', { method:'POST', headers:{ 'x-artdar-session': this.sid() } });
+        await fetch('/api/logout', { method:'POST', headers:{ 'x-artdar-user': this.sid() } });
       }
     } catch(e){}
     this.setSid('');
@@ -206,7 +220,16 @@ const Session = {
     toast('خرجت. شغلك اللي على الجهاز ده زي ما هو');
   },
 
-  retryPass(){ if (this.state === 'readonly') this.state = 'ready'; FirstPass.begin(); }
+  async retryPass(){
+    if (this.state === 'readonly') this.state = 'ready';
+    try { FirstPass.begin(); } catch(e){}
+    /* the button used to close the sheet and re-run nothing he could see, so the same
+       warning came back with no reason. Now it waits for the pass and reports what is left */
+    await new Promise(r => setTimeout(r, 1500));
+    let pending = 0; try { pending = FirstPass.pending().length; } catch(e){}
+    toast(pending ? ('لسه فيه ' + pending + ' مرفق مش عارف يرفع — الأصل مش على التليفون') : 'كل حاجة اترفعت');
+    try { render(); } catch(e){}
+  }
   ,
   /* Is there a network we can actually use? navigator.onLine only says a radio is up, and the
      case that hurts him is a phone that reports a network and reaches nothing. So the gate asks

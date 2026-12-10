@@ -141,26 +141,51 @@ function compressImage(file, max = 1400, quality = 0.84){
     img.src = url;
   });
 }
-function videoPoster(file){
+/* One read of a clip gives everything a card needs: a still, the length, and its real size.
+   The old one waited for `seeked` only, with a 3.5 s ceiling, and a phone clip that never
+   seeks came back empty: that is how a saved video ended up with no picture anywhere. */
+function videoMeta(file){
   return new Promise(resolve => {
-    const url = URL.createObjectURL(file);
+    const out = { poster:'', dur:0, w:0, h:0 };
+    let url = '';
+    try { url = URL.createObjectURL(file); } catch(e){ resolve(out); return; }
     const v = document.createElement('video');
-    v.preload = 'metadata'; v.muted = true; v.playsInline = true;
+    v.muted = true; v.playsInline = true; v.preload = 'auto';
     let done = false;
-    const finish = src => { if (done) return; done = true; URL.revokeObjectURL(url); resolve(src); };
-    v.onloadeddata = () => { try { v.currentTime = Math.min(0.4, (v.duration || 1) / 3); } catch(e){} };
-    v.onseeked = () => {
+    const grab = () => {
+      if (out.poster) return true;
       try {
+        const w = v.videoWidth || out.w, h = v.videoHeight || out.h;
+        if (!w || !h) return false;
         const c = document.createElement('canvas');
-        const k = Math.min(1, 900 / Math.max(v.videoWidth || 900, v.videoHeight || 900));
-        c.width = Math.round((v.videoWidth || 720) * k); c.height = Math.round((v.videoHeight || 1280) * k);
+        const k = Math.min(1, 900 / Math.max(w, h));
+        c.width = Math.round(w * k); c.height = Math.round(h * k);
         c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-        finish(c.toDataURL('image/jpeg', 0.8));
-      } catch(e){ finish(''); }
+        const data = c.toDataURL('image/jpeg', 0.8);
+        if (data && data.length > 600){ out.poster = data; return true; }
+      } catch(e){}
+      return false;
     };
-    setTimeout(() => finish(''), 3500);
+    const finish = () => { if (done) return; done = true; try { URL.revokeObjectURL(url); } catch(e){} resolve(out); };
+    const meta = () => {
+      if (!out.w) out.w = v.videoWidth || 0;
+      if (!out.h) out.h = v.videoHeight || 0;
+      if (!out.dur){ const d = Number(v.duration || 0); if (isFinite(d) && d > 0) out.dur = d; }
+    };
+    v.onloadedmetadata = () => { meta(); try { v.currentTime = Math.min(0.4, (out.dur || 1) / 3); } catch(e){} };
+    v.onloadeddata = () => { meta(); grab(); if (out.poster && out.dur) finish(); };
+    v.onseeked = () => { meta(); grab(); if (out.poster) finish(); };
+    /* whatever arrived by now is what the card shows: a still, the length, or the name alone */
+    setTimeout(() => { meta(); grab(); finish(); }, 6000);
     v.src = url;
   });
+}
+function videoPoster(file){ return videoMeta(file).then(m => m.poster || ''); }
+/* 0:07 for a card, 1:04 when it runs past a minute */
+function fmtDur(sec){
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (!s) return '';
+  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 }
 
 function readDataUrl(file){
@@ -174,6 +199,37 @@ function guessMime(name){
   return 'application/octet-stream';
 }
 
+/* the day-of block on a planner entry that came out of the workshop */
+function dlBlob(blob, name){
+  const u = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = u; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => { try { URL.revokeObjectURL(u); } catch(e){} }, 4000);
+}
+function plannerPrepHTML(p){
+  const c = (DB.carousels || []).find(x => x.id === p.carouselId);
+  if (!c) return '<div class="card cardpad" style="margin-bottom:12px"><p class="sub" style="margin:0">الورشة اللي البوست ده اتبنى منها مش موجودة على الجهاز ده.</p></div>';
+  const items = c.items || [];
+  const vids = items.filter(x => x.kind === 'video');
+  const now = Studio.recipeHash(c);
+  const changed = !!p.recipeHash && p.recipeHash !== now;
+  const what = vids.length && vids.length === items.length ? 'فيديو' : (items.length + ' صورة');
+  return '<div class="card cardpad" style="margin-bottom:12px">'
+    + '<div class="sechead"><h2 class="h2">التحضير</h2><span class="muted">' + what + '</span></div>'
+    + (changed
+        ? '<p class="sub" style="margin:0 0 8px">«الورشة اتغيرت بعد ما ضفت البوست» — اللي هتنزله هيتجهز بالشكل الجديد.</p>'
+          + '<button class="btn tonal block" onclick="A.postRefresh(\'' + p.id + '\')">حدّث البوست للشكل الحالي</button>'
+        : '<p class="sub" style="margin:0 0 8px">الصور بتتجهز من الورشة وقت التنزيل، مش نسخة قديمة.</p>')
+    + '<button class="btn primary block" style="margin-top:8px" onclick="A.postDownload(\'' + p.id + '\')">' + icon('download',16) + ' نزّل ' + (vids.length && vids.length === items.length ? 'الفيديو' : 'الصور') + '</button>'
+    + '<div class="row" style="gap:8px;margin-top:8px">'
+      + '<button class="btn tonal grow" onclick="A.postCopy(\'' + p.id + '\',\'captionAr\')">انسخ الكابشن</button>'
+      + '<button class="btn tonal grow" onclick="A.postCopy(\'' + p.id + '\',\'tags\')">انسخ الهاشتاجات</button>'
+    + '</div>'
+    + '<button class="btn ghost block" style="margin-top:8px" onclick="A.postPosted(\'' + p.id + '\')">تم النشر — ثبّت النسخة اللي اتنشرت</button>'
+    + (p.frozen && p.frozen.length ? '<p class="hint" style="margin:8px 2px 0">متثبتة: ' + p.frozen.length + ' ملف على الدرايف</p>' : '')
+    + '</div>';
+}
 function copyText(t){
   try { if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(t); return true; } } catch(e){}
   try {
@@ -302,11 +358,17 @@ const FileCache = {
 /* Every reader of a file asks here: the bytes a plan was added with live in the file
    cache, the originals store, or inside the record. One answer, so no screen can say
    "not on the device" while the file is sitting on it. */
-async function localBlobOf(m){
+async function localBlobOf(m, strict){
   if (!m) return null;
-  if (m.src){ try { return blobOf(m.src, m.mime); } catch(e){} }
-  try { const b = await FileCache.get(m.id); if (b) return b; } catch(e){}
+  /* the untouched file is what a viewer, a share or an upload must get: the copy inside the
+     record is the app's own re-encode, and asking for it first is how «الأصلي مش متاح» was
+     printed while the original sat on the phone */
   try { const b = await Orig.get(m.id); if (b) return b; } catch(e){}
+  try { const b = await FileCache.get(m.id); if (b) return b; } catch(e){}
+  /* strict = for anything that will be STORED as the original. The copy inside the record
+     is the app's own re-encode; a retry that fell back to it wrote a 1800px JPEG into Drive
+     as if it were the file he picked, and every later look at it was soft. */
+  if (!strict && m.src){ try { return blobOf(m.src, m.mime); } catch(e){} }
   return null;
 }
 
@@ -339,6 +401,9 @@ const A = {
     const box = $('#plist');
     if (!box) { render(); return; }
     box.innerHTML = projectsListHTML();
+    /* the header number follows the search instead of sitting on the old total */
+    const st = document.getElementById('plistats');
+    if (st) st.textContent = projectStatsText();
   },
   newProject(){ A.editProjectSheet('new'); },
   editProjectSheet(id){
@@ -355,7 +420,6 @@ const A = {
       <div class="field"><label>الحالة</label>
         <div class="seg">${P_STATUS.map(s => `<button class="${p.status===s.id?'on':''}" onclick="A._pickPStatus('${s.id}',this)">${esc(s.label)}</button>`).join('')}</div>
         <input type="hidden" id="ps" value="${p.status}">
-        <p class="hint">تصميم = شغال على الرندرات · تنفيذ = في الموقع · تسليم = خلص</p>
       </div>
       <div class="field"><label>ملاحظات</label><textarea id="pno" style="min-height:100px" placeholder="أي تفاصيل تحب تفتكرها">${esc(p.notes||'')}</textarea></div>
       <button class="btn primary block" onclick="A.saveProject('${id}')">${id==='new'?'أضف المشروع':'حفظ'}</button>
@@ -411,10 +475,10 @@ const A = {
         <p class="hint" style="margin-top:6px">صور أو فيديو أو ملفات من الموبايل</p></div>
         <button class="iconbtn plain" aria-label="اقفل" onclick="A.closeSheet()">${icon('close',20)}</button></div>
       <div class="list">
-        <label class="lrow pickrow">${icon('image',20)}<span class="grow"><b>صور من الجاليري</b><small>صور أو فيديو من معرض الموبايل</small></span>
+        <label class="lrow pickrow">${icon('image',20)}<span class="grow"><b>صور وفيديو من الجاليري</b></span>
           <input class="filein" type="file" accept="image/*,video/*" multiple onchange="A.projectAddFiles('${pid}', this)"></label>
-        <button class="lrow" onclick="A.closeSheet();A.projectPickCopy('${pid}')">${icon('layers',20)}<span class="grow"><b>صور من المشاريع</b><small>انسخ صور من مشروع تاني</small></span></button>
-        <label class="lrow pickrow">${icon('folder',20)}<span class="grow"><b>إضافة ملف</b><small>PDF أو مستند أو أي ملف من تطبيق الملفات</small></span>
+        <button class="lrow" onclick="A.closeSheet();A.projectPickCopy('${pid}')">${icon('layers',20)}<span class="grow"><b>صور من مشروع تاني</b></span></button>
+        <label class="lrow pickrow">${icon('folder',20)}<span class="grow"><b>PDF أو مستند</b></span>
           <input class="filein" type="file" multiple accept="application/pdf,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.rtf,.csv,.zip,.epub,.dwg,.dxf,.ai,.indd,.jpg,.jpeg,.png,.webp,.heic,.mp4,.mov" onchange="A.projectAddFiles('${pid}', this)"></label>
       </div>`);
   },
@@ -452,6 +516,18 @@ const A = {
           await Orig.put('thumb:' + id, await (await fetch(th)).blob());
           if (await Orig.put('thumbbig:' + id, await (await fetch(big)).blob())) m.bigThumb = true;
         } catch(e){ m.thumbId = ''; }
+      }
+      /* a video added here used to land as an empty beige box: its first frame is taken from
+         the file on the phone and kept where a thumbnail is kept, so the tile shows the video
+         and the Worker gets that frame as the record's KV thumb */
+      if (vid){
+        try {
+          const pos = await videoPoster(f);
+          if (pos){
+            const pb = await (await fetch(pos)).blob();
+            if (pb && pb.size && await Orig.put('thumb:' + id, pb)) m.thumbId = id;
+          }
+        } catch(e){}
       }
       p.media = p.media || [];
       p.media.push(m);
@@ -523,14 +599,21 @@ const A = {
     for (const c of created){
       if (c.media.src && isImage(c.media)){
         try {
-          const th = await makeThumb(c.media.src);
-          const tb = await (await fetch(th)).blob();
-          if (await Orig.put('thumb:' + c.media.id, tb)) c.media.thumbId = c.media.id;
-          else c.media.thumb = th;
+          /* the thumb is drawn from the original bytes, never from the 1800 px copy:
+             only covers and list tiles read it, so it should be a reduction of what he
+             picked, not a reduction of a reduction */
+          const origURL = c.file ? URL.createObjectURL(c.file) : '';
+          const thSrc = origURL || c.media.src;
+          let th = '';
+          try { th = await makeThumb(thSrc); } catch(e){ th = ''; }
+          const tb = th ? await (await fetch(th)).blob().catch(() => null) : null;
+          if (tb && await Orig.put('thumb:' + c.media.id, tb)) c.media.thumbId = c.media.id;
+          else if (th) c.media.thumb = th;
           try {
-            const big = await makeThumb(c.media.src, 1080);
+            const big = await makeThumb(thSrc, 1080);
             if (await Orig.put('thumbbig:' + c.media.id, await (await fetch(big)).blob())) c.media.bigThumb = true;
           } catch(e){}
+          if (origURL) setTimeout(() => { try { URL.revokeObjectURL(origURL); } catch(e){} }, 20000);
         } catch(e){}
       }
       /* keep the real file for PDFs and other documents, so the reader hand-off is
@@ -549,6 +632,17 @@ const A = {
              store, the small thumbnail is enough for every list and grid */
           if (kept){
             c.media.stored = true;
+            /* the record now carries a fact about the file he picked, so any later check of
+               "is the stored original really his file" reads this instead of guessing */
+            if (isImage(c.media)){
+              c.media.origBytes = c.file.size || 0;
+              c.media.full = true;
+              try {
+                const bm = await createImageBitmap(c.file);
+                c.media.px = [bm.width, bm.height];
+                if (bm.close) bm.close();
+              } catch(e){}
+            }
             /* the 1800 px copy inside the database was the whole reason a library of real
                photos made every save rewrite megabytes: once the original is on the phone the
                420 thumbnail drives every list and the original drives the viewer */
@@ -564,7 +658,29 @@ const A = {
     toast(tooBig ? `اتضاف ${files.length - tooBig}، و${tooBig} ملف كبير مش اتحفظ محليًا` : 'المرفقات اتضافت');
     if (Drive.connected()) created.forEach(pair => Up.add(pid, pair.media.id));
   },
+  holdStart(e, pid, mid){
+    try { if (e && e.pointerType === 'mouse' && e.button !== 0) return; } catch(_){}
+    A.holdEnd();
+    holdRec = { pid, mid, x: e && e.clientX, y: e && e.clientY };
+    holdTimer = setTimeout(() => {
+      const h = holdRec; holdTimer = null; holdRec = null;
+      if (!h) return;
+      holdFiredAt = Date.now();
+      try { if (navigator.vibrate) navigator.vibrate(12); } catch(_){}
+      A.deleteMedia(h.pid, h.mid);
+    }, 520);
+  },
+  holdEnd(e){
+    if (e && e.type === 'pointermove' && holdRec){
+      const dx = (e.clientX || 0) - (holdRec.x || 0), dy = (e.clientY || 0) - (holdRec.y || 0);
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;   /* a finger resting is not a scroll */
+    }
+    if (holdTimer){ clearTimeout(holdTimer); holdTimer = null; }
+    holdRec = null;
+  },
   openMedia(pid, mid){
+    /* the tap that ends a long press must not also open the picture */
+    if (holdFiredAt && Date.now() - holdFiredAt < 1200){ holdFiredAt = 0; return; }
     const p = findProject(pid); if (!p) return;
     /* the list the viewer walks is exactly the tiles on screen, and the tapped id is
        guaranteed to be in it: no "not found -> index 0" fallback, which used to open a
@@ -572,7 +688,9 @@ const A = {
     const tapped = (p.media || []).find(m => m.id === mid);
     if (!tapped) return;
     const inView = mFilter === 'all' ? p.media : p.media.filter(m => m.kind === mFilter);
-    const tiles = inView.filter(m => isImage(m) || isVideo(m));
+    /* a plan is not a slide in the picture viewer: when a plan is what he tapped, the reader
+       opens on that plan alone, and every other tap behaves exactly as before */
+    const tiles = inView.filter(m => isImage(m) || isVideo(m) || (isPdfMedia(m) && m.id === mid));
     const ids = tiles.map(m => m.id);
     lbPid = pid;
     lbList = ids.indexOf(mid) >= 0 ? ids : [mid];
@@ -656,43 +774,42 @@ const A = {
     if (!m || !lbIsPdf(m)) return;
     try {
       if (await FileCache.get(m.id)) return;
-      let blob = null;
-      if (m.driveId && Drive.connected() && !Drive.mock()) { try { blob = await driveBlob(m.driveId); } catch(e){} }
-      if (!blob) blob = await localBlobOf(m);
+      let blob = await localBlobOf(m);
+      if (!blob) { try { blob = await driveBlob(m.driveId || m.id); } catch(e){} }
       if (blob) await FileCache.put(m.id, blob);
     } catch(e){}
   },
+  /* «افتح في قارئ PDF» leaves the app: the file goes to whatever app the phone uses for
+     PDFs. The preview inside the app above it stays exactly as it is; this button is the
+     hand-off, and a share sheet is not a hand-off. */
   async openInReader(pid, mid){
     if (A.readerBusy){ toast('استنى لحظة…'); return; }
     A.readerBusy = true;
-    const gen = readerGen;
     try {
       const p = findProject(pid);
       const m = p && p.media.find(x => x.id === mid);
       if (!m) return;
+      let handed = false;
+      try {
+        const abs = await mediaTicketUrl(m);
+        if (isAndroidDevice()){
+          const it = pdfIntentUrl(abs);
+          if (it){ window.location.href = it; handed = true; }
+        } else {
+          const w = window.open(abs, '_blank');
+          if (w) handed = true;
+        }
+      } catch(e){ console.warn('hand-off', e && (e.message || e)); }
+      if (handed) return;
+      /* no ticket (offline, or a record with no stored file): hand him the bytes we have */
       let blob = await FileCache.get(m.id);
-      if (!blob){
-        if (m.driveId && Drive.connected() && !Drive.mock()) { try { blob = await driveBlob(m.driveId); } catch(e){} }
-        if (!blob) blob = await localBlobOf(m);
-        if (blob) await FileCache.put(m.id, blob);
-      }
-      if (gen !== readerGen) return;
-      if (!blob){ toast('مش قادر أجهّز الملف دلوقتي'); return; }
-      const raw = (m.label || 'plan');
-      const name = (/\.[a-z0-9]{2,4}$/i.test(raw) ? raw : raw + '.pdf').replace(/[\\/:*?"<>|]+/g, '-');
-      let file;
-      try { file = new File([blob], name, { type: 'application/pdf' }); }
-      catch(e){ file = blob; }
-      if (navigator.canShare && navigator.canShare({ files: [file] })){
-        try { await navigator.share({ files: [file], title: name }); return; }
-        catch(e){ if (e && e.name === 'AbortError') return; }
-      }
-      const url = URL.createObjectURL(file);
-      const a = document.createElement('a');
-      a.href = url; a.download = name;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 90000);
-      toast('نزّلنا الملف — افتحه من «التحميلات» أو «الملفات»');
+      if (!blob) blob = await Orig.get(m.id);
+      if (!blob && m.src){ try { blob = blobOf(m.src, m.mime || 'application/pdf'); } catch(e){} }
+      if (!blob){ try { blob = await driveBlob(m.driveId || m.id); } catch(e){} }
+      if (!blob){ A.mediaRepairSheet(pid, mid, 'مفيش نسخة من الملف، ومش قادر أوصله من الدرايف دلوقتي.'); return; }
+      const name = (m.label || 'plan').replace(/[\\/:*?"<>|]+/g, '-');
+      A.downloadBlob(blob, /\.[a-z0-9]{2,4}$/i.test(name) ? name : name + '.pdf');
+      toast('نزّلنا الملف — افتحه من «التحميلات» وهيظهر في قارئ PDF');
     } finally { A.readerBusy = false; }
   },
   async shareFile(pid, mid){
@@ -701,36 +818,21 @@ const A = {
     if (A.shareBusy){ toast('استنى لحظة…'); return; }
     A.shareBusy = true;
     try {
-      const link = m.driveId ? 'https://drive.google.com/file/d/' + m.driveId + '/view' : '';
-      if (link){
-        if (navigator.share){
-          try { await navigator.share({ title: m.label || 'ملف', text: m.label || '', url: link }); return; }
-          catch(e){ if (e && e.name === 'AbortError') return; }
-        }
-        try { await navigator.clipboard.writeText(link); toast('لينك الدرايف اتنسخ'); return; } catch(e){}
-        const w = window.open(link, '_blank');
-        if (!w) toast('المتصفح منع الفتح');
-        return;
-      }
-      toast('بيجهز الملف…');
-      const blob = await localBlobOf(m);
-      if (!blob){ toast('مفيش نسخة من الملف على الجهاز، ومش موصول بالدرايف'); return; }
+      toast('بيجهّز الملف…');
+      let blob = await localBlobOf(m);
+      if (!blob){ try { blob = await driveBlob(m.driveId || m.id); } catch(e){} }
+      if (!blob){ A.mediaRepairSheet(pid, mid, 'مفيش نسخة من الملف على الجهاز، ومش قادر أوصله من الدرايف.'); return; }
       const rawLabel = m.label || 'file';
       const fname = /\.[a-z0-9]{2,4}$/i.test(rawLabel) ? rawLabel : rawLabel + extOf(m.mime || '');
-      const file = new File([blob], fname, { type: m.mime || 'application/octet-stream' });
-      let ok = false;
-      if (navigator.canShare && navigator.canShare({ files: [file] })){
-        try { await navigator.share({ files: [file], title: m.label || fname }); ok = true; }
+      const type = m.mime || blob.type || 'application/octet-stream';
+      let file = null;
+      try { file = new File([blob], fname, { type }); } catch(e){}
+      if (file && navigator.canShare && navigator.canShare({ files: [file] })){
+        try { await navigator.share({ files: [file], title: fname }); return; }
         catch(e){ if (e && e.name === 'AbortError') return; }
       }
-      if (!ok && navigator.share){
-        try { await navigator.share({ title: m.label || fname, text: m.label || fname }); ok = true; }
-        catch(e){ if (e && e.name === 'AbortError') return; }
-      }
-      if (!ok){
-        A.downloadBlob(blob, fname);
-        toast('المشاركة المباشرة مش متاحة للملف ده — نزّلناه، ابعته من «الملفات»');
-      }
+      A.downloadBlob(blob, fname);
+      toast('المشاركة المباشرة مش متاحة هنا — نزّلنا الملف، ابعته من «الملفات»');
     } catch(e){
       if (!(e && e.name === 'AbortError')) toast('مش عارف أشارك الملف ده — جرّب تنزّله');
     } finally { A.shareBusy = false; }
@@ -778,32 +880,78 @@ const A = {
     const p = findProject(pid); if (!p) return;
     const m = p.media.find(x => x.id === mid); if (!m) return;
     if (!Drive.connected()){ toast('اربط الدرايف الأول من الإعدادات'); return; }
-    if (!m.src){ toast('مفيش نسخة محلية عشان نرفعها'); return; }
+    const blob = await localBlobOf(m);
+    if (!blob){ toast('الأصل مش على التليفون — افتح المرفق وحدده من جديد'); return; }
+    m.driveState = ''; delete m.driveError; save(); try { upPaint(mid); } catch(e){}
     toast('بيرفع…');
     try {
       await Drive.ensureToken();
-      const blob = blobOf(m.src, m.mime);
       const file = new File([blob], (m.label || 'file') + extOf(m.mime || ''), { type: m.mime || 'application/octet-stream' });
       await Drive.uploadMedia(pid, mid, file);
       const after = (findProject(pid).media.find(x => x.id === mid) || {});
-      toast(after.driveState === 'done' ? 'اترفع على الدرايف' : 'الرفع فشل تاني: ' + (after.driveError || ''));
-    } catch(e){ toast('الرفع فشل: ' + (e.message || e)); }
+      toast(after.driveId || after.driveState === 'done' ? 'اترفع على الدرايف' : 'الرفع فشل تاني: ' + (after.driveError || ''));
+      try { render(); } catch(e){}
+    } catch(e){ toast('الرفع فشل: ' + ((e && e.message) || e)); }
   },
   closeLightbox(){ lb.classList.remove('on'); try { document.body.classList.remove('lbopen'); } catch(e){} lb.innerHTML = ''; lbOpen = false; lbZoom = 1; lbPanX = lbPanY = 0; try { lbZ.clear(); } catch(e){} pdfState.token++; readerGen++; },
   setCover(pid, mid){ const p = findProject(pid); if (!p) return; if (p.cover === mid) { A.closeLightbox(); toast('الصورة دي هي الغلاف بالفعل'); return; } p.cover = mid; p.updatedAt = Date.now(); save(); A.closeLightbox(); render(); toast('الغلاف اتغير'); },
+  /* the erase itself, no question asked: one record or a whole category. It never runs
+     without a confirm in front of it, and it never deletes permanently: the row gets a
+     tombstone (so the next pull cannot bring it back) and the file goes to the Drive bin. */
+  _dropMedia(pid, midOrList){
+    const proj = findProject(pid); if (!proj) return [];
+    const ids = Array.isArray(midOrList) ? midOrList : [midOrList];
+    const at = Date.now(), gone = [], driveIds = [];
+    DB.tombstones = DB.tombstones || {}; DB.tombstones.media = DB.tombstones.media || {};
+    DB.tombstoneRecs = DB.tombstoneRecs || {};
+    ids.forEach(mid => {
+      const m = proj.media.find(x => x.id === mid);
+      if (!m) return;
+      gone.push(m);
+      proj.media = proj.media.filter(x => x.id !== mid);
+      DB.tombstones.media[mid] = at;
+      DB.tombstoneRecs['media:' + mid] = m;
+      if (typeof isServerMediaId === 'function' && isServerMediaId(mid)){
+        try { fetch('/api/media/' + encodeURIComponent(mid), { method:'DELETE' }).catch(() => {}); } catch(e){}
+      } else if (m.driveId) driveIds.push(m.driveId);
+    });
+    if (!gone.length) return gone;
+    if (driveIds.length){ try { Drive.queueDelete(driveIds); } catch(e){} }
+    /* the cover cannot point at a record that is gone: the first one left takes over */
+    if (proj.cover && !proj.media.some(x => x.id === proj.cover)) proj.cover = proj.media[0] ? proj.media[0].id : '';
+    proj.updatedAt = at;
+    try { purgeMediaBytes(gone.map(m => m.id)).catch(() => {}); } catch(e){}
+    return gone;
+  },
   deleteMedia(pid, mid){
     const p = findProject(pid); if (!p) return;
     const m = p.media.find(x => x.id === mid);
     if (!m) return;
-    /* one tap in the viewer used to erase the picture with no way back */
-    confirmSheet('مسح المرفق', 'هيتشال «' + (m.label || 'المرفق') + '» من المشروع، والمساحة اللي واخدها هتتحرر.', 'امسح', () => {
-      const proj = findProject(pid); if (!proj) return;
-      proj.media = proj.media.filter(x => x.id !== mid);
-      if (proj.cover === mid) proj.cover = proj.media[0] ? proj.media[0].id : '';
-      proj.updatedAt = Date.now(); save(); A.closeLightbox(); render(); toast('اتمسح');
-      if (m.driveId) Drive.queueDelete([m.driveId]);
-      purgeMediaBytes([mid]).catch(() => {});
+    /* one tap in the viewer used to erase the picture with no way back, and the only delete
+       he could find lived in the viewer's top bar where he never looked */
+    confirmSheet('مسح المرفق', 'هيتشال «' + (m.label || 'المرفق') + '» من المشروع. الملف بيروح سلة الدرايف، فتقدر ترجعه من هناك لو غيرت رأيك.', 'امسح', () => {
+      const gone = A._dropMedia(pid, mid);
+      save(); A.closeLightbox(); render();
+      if (gone.length) toast('اتمسح');
+      try { ApiWrite.push().catch(() => {}); } catch(e){}
     });
+  },
+  /* delete everything inside one category of one project: the ask was a delete per tab,
+     because «امسح المشروع» in the edit sheet was the only way out and it took everything */
+  deleteCategory(pid, kind){
+    const p = findProject(pid); if (!p) return;
+    const k = M_KINDS.find(x => x.id === kind) || { label:kind };
+    const items = p.media.filter(m => m.kind === kind);
+    if (!items.length){ toast('مفيش حاجة في القسم ده'); return; }
+    confirmSheet('مسح قسم «' + k.label + '»',
+      'هيتشال ' + items.length + ' مرفق من قسم «' + k.label + '» في «' + (p.name || 'المشروع') + '». ' +
+      'الملفات تروح سلة الدرايف — مش هتتمسح نهائي — والباقي في المشروع مش هيتأثر.',
+      'امسح ' + items.length, () => {
+        const gone = A._dropMedia(pid, items.map(m => m.id));
+        save(); render();
+        toast('اتمسح ' + gone.length + ' من قسم «' + k.label + '»');
+        try { ApiWrite.push().catch(() => {}); } catch(e){}
+      });
   },
 
   /* drive */
@@ -814,13 +962,19 @@ const A = {
     });
   },
   driveDisconnect(){ Drive.disconnect(); },
-  driveRetry(pid, mid){
+  async driveRetry(pid, mid){
     const p = findProject(pid); if (!p) return;
     const m = p.media.find(x => x.id === mid); if (!m) return;
-    if (!m.src){ toast('الأصل مش موجود على التليفون، ارفعه تاني'); return; }
-    const file = new File([blobOf(m.src, m.mime)], (m.label || 'ملف') + extOf(m.mime || ''), { type: m.mime || 'application/octet-stream' });
+    /* an upload is the one place the compressed copy must never stand in for the original */
+    const blob = await localBlobOf(m, true);
+    if (!blob){ toast('الأصل مش موجود على التليفون — افتح المرفق وحدده من تاني'); return; }
+    m.driveState = ''; delete m.driveError; save(); try { upPaint(mid); } catch(e){}
+    const file = new File([blob], (m.label || 'ملف') + extOf(m.mime || ''), { type: m.mime || 'application/octet-stream' });
     toast('بيحاول يرفع تاني…');
-    Drive.uploadMedia(pid, mid, file);
+    try { await Drive.uploadMedia(pid, mid, file); } catch(e){}
+    const after = (findProject(pid).media.find(x => x.id === mid) || {});
+    toast(after.driveId ? 'اترفع على الدرايف' : ('الرفع فشل تاني: ' + (after.driveError || 'السبب مش معروف')));
+    try { render(); } catch(e){}
   },
 
   /* posts */
@@ -842,6 +996,15 @@ const A = {
     const sug = suggestCaption(proj, draft.format);
     draft.captionAr = sug.ar; draft.captionEn = sug.en; draft.tags = sug.tags;
     render(); toast('كابشن مقترح - عدله زي ما تحب');
+  },
+  toggleDiag(){ diagOpen = !diagOpen; render(); },
+  /* one button for the three things he actually posts together */
+  copyAll(){
+    if (!draft) return;
+    const bits = [draft.captionAr, draft.captionEn, draft.tags].map(x => String(x || '').trim()).filter(Boolean);
+    if (!bits.length){ toast('مفيش حاجة تتنسخ'); return; }
+    copyText(bits.join('\n\n'));
+    toast('اتنسخ الكل');
   },
   copyCaption(kind){
     if (!draft) return;
@@ -868,8 +1031,97 @@ const A = {
     });
   },
 
+  retryThumb(id){
+    _thumbAsk.delete(id);
+    _thumbUrls.delete(id);
+    loadThumbById(id);
+    setTimeout(() => { if (thumbStillWaiting(id)) thumbFail(id); }, 5000);
+  },
+  /* the planner entry: the workshop is the source, the entry only points at it */
+  postRefresh(id){
+    const p = findPost(id); if (!p || !p.carouselId) return;
+    const c = (DB.carousels || []).find(x => x.id === p.carouselId);
+    if (!c) { toast('الورشة مش موجودة على الجهاز ده'); return; }
+    p.recipeHash = Studio.recipeHash(c); p.updatedAt = Date.now(); save(); render();
+    toast('البوست بقى على شكل الورشة الحالي');
+  },
+  async postDownload(id){
+    const p = findPost(id); if (!p || !p.carouselId) return;
+    const c = (DB.carousels || []).find(x => x.id === p.carouselId);
+    if (!c) { toast('الورشة مش موجودة على الجهاز ده'); return; }
+    const items = c.items || [];
+    const vids = items.filter(x => x.kind === 'video');
+    if (vids.length && vids.length === items.length){
+      /* the file itself, untouched: a clip is never re-encoded here */
+      const v = vids[0];
+      if (!v.driveId){ toast('الفيديو مش مرفوع على الدرايف'); return; }
+      toast('بجهّز الفيديو…');
+      const blob = await driveBlob(v.driveId);
+      dlBlob(blob, (v.label || 'artdar') + '.mp4');
+      toast('نزّلنا الفيديو');
+      return;
+    }
+    Studio.openSaved(p.carouselId);
+    await Studio.zipExport();
+  },
+  postCopy(id, key){
+    const p = findPost(id); if (!p) return;
+    const v = String(p[key] || '').trim();
+    if (!v) { toast('مفيش حاجة تتنسخ'); return; }
+    copyText(v); toast('اتنسخ');
+  },
+  async postPosted(id){
+    const p = findPost(id); if (!p || !p.carouselId) return;
+    const c = (DB.carousels || []).find(x => x.id === p.carouselId);
+    if (!c) { toast('الورشة مش موجودة على الجهاز ده'); return; }
+    if (!Drive.connected() || Drive.mock()){ toast('اربط الدرايف الأول، عشان النسخة اللي اتنشرت تتحفظ'); return; }
+    const items = c.items || [];
+    const vids = items.filter(x => x.kind === 'video');
+    if (vids.length && vids.length === items.length){
+      const v = vids[0];
+      if (!v.driveId){ toast('الفيديو مش مرفوع على الدرايف'); return; }
+      p.frozen = [{ driveId: v.driveId, name: (v.label || 'video') + '.mp4', bytes: 0 }];
+    } else {
+      Studio.openSaved(p.carouselId);
+      const made = await Studio.exportSlides();
+      if (!made.length){ toast('مفيش صور تتثبت'); return; }
+      toast('بثبّت الصور…');
+      const folderId = await studioFolder();
+      const frozen = [];
+      for (let i = 0; i < made.length; i++){
+        const o = made[i];
+        const file = new File([o.blob], o.name, { type: o.blob.type || 'image/png' });
+        const driveId = await Drive.upload({ id:'studio', name:'الورشة', driveFolderId:folderId }, { id: p.id + '-' + i, label: o.name, mime: file.type }, file);
+        frozen.push({ driveId, name: o.name, bytes: (o.blob && o.blob.size) || 0 });
+      }
+      p.frozen = frozen;
+    }
+    p.frozenAt = Date.now(); p.status = 'posted'; p.recipeHash = Studio.recipeHash(c); p.updatedAt = Date.now();
+    save(); render(); toast('اتثبتت النسخة اللي اتنشرت — ' + p.frozen.length);
+  },
   /* planner */
   calMove(n){ calM += n; if (calM < 0) { calM = 11; calY--; } if (calM > 11) { calM = 0; calY++; } render(); },
+  /* the strip moves a week at a time; the month view moves a month */
+  planMove(n){
+    if (planMonthView) return A.calMove(n);
+    const base = parseISO(planWeekISO || planWeekStartISO());
+    base.setDate(base.getDate() + 7 * n);
+    planWeekISO = iso(base);
+    render();
+  },
+  planToggleMonth(){ planMonthView = !planMonthView; render(); },
+  /* one dot on a row opens the four states; picking one is the only thing it does */
+  planStatus(id){
+    const p = findPost(id); if (!p) return;
+    openSheet(`<div class="sheethead"><div><h3>حالة البوست</h3>
+        <p class="hint" style="margin-top:6px">${esc(p.title || 'بوست')}</p></div>
+      <button class="iconbtn plain" aria-label="اقفل" onclick="A.closeSheet()">${icon('close',20)}</button></div>
+      <div class="list">${boardColumns().map(s => `<button class="lrow" onclick="A.closeSheet();A.edit('status','${s.id}',true)">
+        <span class="ico"><i style="display:block;width:12px;height:12px;border-radius:50%;background:${statusColor(s.id)}"></i></span>
+        <span class="grow"><b class="ell">${esc(s.label)}</b></span>
+        ${String(p.status||'')===s.id ? icon('check',18) : ''}
+      </button>`).join('')}</div>`);
+  },
   dayOpen(date){
     const ps = DB.posts.filter(p => p.date === date).sort((a,b)=>a.time.localeCompare(b.time));
     openSheet(`<div class="sheethead"><div><h3>${esc(arDate(date))}</h3>
@@ -897,7 +1149,8 @@ const A = {
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     if (!DB.settings) DB.settings = {};
     DB.settings.lastBackupAt = Date.now();
-    if (fromCard) DB.settings.backupPromptDone = true;
+    try { localStorage.setItem('artdar-backup-at', String(DB.settings.lastBackupAt)); } catch(e){}
+    if (fromCard){ DB.settings.backupPromptDone = true; try { localStorage.setItem('artdar-backup-done', '1'); } catch(e){} }
     save();
     toast('نزّلنا ' + fname);
     render();   /* the card must show «آخر نسخة» at once, not after some later re-render */
@@ -986,6 +1239,78 @@ const A = {
         <div class="btnrow"><button class="btn primary" onclick="A.closeSheet()">تمام</button></div>`);
     } else { DB = prev; save(); toast('مساحة التليفون مش كفاية للنسخة دي'); }
   },
+  /* Every project in the account the device is signed in as. The records are tombstoned so the
+     server marks them deleted and no other device pulls them back; the files move to the Drive
+     trash, where they can be restored for 30 days. Nothing is deleted permanently here. */
+  wipeEverything(){
+    const mediaIds = [];
+    const pushIds = (list) => (list || []).forEach(m => { if (m && m.id && !m.deletedAt) mediaIds.push(m.id); });
+    (DB.projects || []).forEach(p => pushIds(p.media));
+    (DB.carousels || []).forEach(c => pushIds(c.items));
+    const counts = {
+      projects: (DB.projects || []).length,
+      posts: (DB.posts || []).length,
+      carousels: (DB.carousels || []).length,
+      clients: (DB.clients || []).length,
+      settings: (DB.settings && Object.keys(DB.settings).length) ? 1 : 0
+    };
+    const totalRecs = counts.projects + counts.posts + counts.carousels + counts.clients + counts.settings;
+    if (!totalRecs && !mediaIds.length){ toast('الحساب فاضي أصلاً'); return; }
+    const summary = [counts.projects + ' مشروع', counts.posts + ' بوست', counts.carousels + ' ورشة', counts.clients + ' عميل'].join(' · ');
+    confirmSheet('امسح كل حاجة',
+      'هيتشال ' + summary + ' و' + mediaIds.length + ' ملف من حسابك، من كل التبويبات. الملفات هتتحرك لسلة المهملات في الدرايف، وتقدر ترجعها من هناك ٣٠ يوم. مفيش رجوع من التطبيق.',
+      'امسح الكل', () => {
+        confirmSheet('متأكد؟', 'ده هيتمسح من حسابك على السيرفر كمان، ومش هينفع ترجع حاجة من جوه التطبيق.', 'أيوة، امسح كل حاجة', async () => {
+          window._wipeInFlight = true;
+          DB.tombstones = DB.tombstones || {};
+          DB.tombstoneRecs = DB.tombstoneRecs || {};
+          const at = Date.now();
+          ['projects','posts','carousels','clients','settings'].forEach(k => { DB.tombstones[k] = DB.tombstones[k] || {}; });
+          const stamp = (kind, key, list) => (list || []).forEach(r => {
+            if (!r || !r.id) return;
+            DB.tombstones[key][r.id] = at;
+            DB.tombstoneRecs[kind + ':' + r.id] = r;
+          });
+          /* every kind the client persists gets a tombstone, and every tombstone is written
+             and pushed before a single Drive call: a phone closed mid-wipe used to keep
+             everything, and a kind with no tombstone map came back on the next pull */
+          stamp('project', 'projects', DB.projects);
+          stamp('post', 'posts', DB.posts);
+          stamp('carousel', 'carousels', DB.carousels);
+          stamp('client', 'clients', DB.clients);
+          if (counts.settings){ DB.tombstones.settings.app = at; DB.tombstoneRecs['setting:app'] = Object.assign({ id:'app' }, DB.settings); }
+          /* the media records themselves need tombstones too: emptying DB.projects before the
+             push meant the media rows were never sent, so they stayed live on the server */
+          DB.tombstones.media = DB.tombstones.media || {};
+          mediaIds.forEach(id => { DB.tombstones.media[id] = at; if (!DB.tombstoneRecs['media:' + id]) DB.tombstoneRecs['media:' + id] = { id }; });
+          DB.projects = []; DB.posts = []; DB.carousels = []; DB.clients = []; DB.settings = {};
+          save(); render();
+          let res = null;
+          try { res = await ApiWrite.push(); } catch(e){}
+          if (res && res.conflicts){ try { res = await ApiWrite.push(); } catch(e){} }
+          const left = (res && res.conflicts) || 0;
+          const failedPush = !!(res && res.error);
+          window._wipeInFlight = false;
+          location.hash = '#/';
+          render();
+          toast('اتمسح ' + totalRecs + ' سجل' + ((left || failedPush) ? ' · السيرفر لسه شايف جزء' : ''));
+          let trashed = 0, failed = 0, done = 0;
+          for (const id of mediaIds){
+            try {
+              const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+              const tm = ctl ? setTimeout(() => ctl.abort(), 8000) : null;
+              const r = await fetch('/api/media/' + encodeURIComponent(id), { method:'DELETE', signal: ctl ? ctl.signal : undefined });
+              if (tm) clearTimeout(tm);
+              if (r.ok) trashed++; else failed++;
+            } catch(e){ failed++; }
+            done++;
+            if (done % 3 === 0 || done === mediaIds.length) toast('بيمسح الملفات ' + done + '/' + mediaIds.length);
+          }
+          toast('اتمسح ' + totalRecs + ' سجل · ' + trashed + ' ملف للسلة' + (failed ? ' · ' + failed + ' فشل' : '') + ((left || failedPush) ? ' · ' + (left || '؟') + ' لسه على السيرفر' : ''));
+        });
+      });
+  },
+  wipeAllProjects(){ return A.wipeEverything(); },
   resetAll(){
     confirmSheet('ابدأ من الأول', 'كل المشاريع والبوستات هتتمسح وترجع البيانات الأولية.', 'امسح كل حاجة', () => {
       try { localStorage.removeItem(DB_KEY); } catch(e){}
@@ -1013,7 +1338,8 @@ function onboardingHTML(){
       <div class="eyebrow" style="margin-bottom:8px">ArtDar Robot</div>
       <h2>${esc(s.t)}</h2>
       <p>${esc(s.d)}</p>
-      <div class="dots">${ONB.map((_,i) => `<i class="${i===onbStep?'on':''}"></i>`).join('')}</div>
+      <div class="dots" dir="ltr">${ONB.map((_,i) => `<i class="${i===onbStep?'on':''}"></i>`).join('')}</div>
+      <p class="sub" style="text-align:center;margin:6px 0 0;font-size:12px">${onbStep + 1} من ${ONB.length}</p>
       <button class="btn primary block" onclick="A.onbNext()">${onbStep === ONB.length-1 ? 'ابدأ' : 'التالي'}</button>
       ${onbStep > 0 ? `<button class="btn ghost block" style="margin-top:10px" onclick="A.onbPrev()">رجوع</button>` : ''}
     </div>
@@ -1024,6 +1350,8 @@ function renderOnb(){ $('#overlay').innerHTML = onboardingHTML(); }
 
 /* ---------- gallery viewer ---------- */
 let lbPid = null, lbList = [], lbIdx = 0, lbZoom = 1, lbPanX = 0, lbPanY = 0, lbPinUntil = 0;
+/* press and hold on a tile: the delete that used to sit on the picture */
+let holdRec = null, holdTimer = null, holdFiredAt = 0;
 const lb = document.getElementById('lightbox');
 
 /* Deleting a record must free the space it took. Every byte a media record can own is
@@ -1125,9 +1453,63 @@ async function markStoredBytes(){
    One quiet number in الإعدادات, and a sheet that says what is taking it. Everything is
    read from the real stores, never estimated from a count. */
 let _storageInfo = null;
+/* Best-effort storage is what Android evicts. Ask once at startup and remember the answer
+   so the storage screen can say whether this device is protecting the originals. */
+let _persistState = 'unknown';
+try {
+  if (navigator.storage && navigator.storage.persist){
+    navigator.storage.persisted().then(had => { if (had){ _persistState = 'granted'; return; }
+      return navigator.storage.persist().then(ok => { _persistState = ok ? 'granted' : 'denied'; });
+    }).catch(() => { _persistState = 'denied'; });
+  }
+} catch(e){ _persistState = 'unsupported'; }
 async function refreshStorage(){
   const out = { usage:0, quota:0, at:0, orig:0, thumbs:0, files:0, db:0, items:0 };
   try { const e = await navigator.storage.estimate(); out.usage = e.usage || 0; out.quota = e.quota || 0; } catch(e){}
+  out.persisted = _persistState;
+  /* what the device actually holds, so one screenshot answers where a cover is lost */
+  try {
+    const recs = [];
+    /* tombstoned records stay in the device's stores, so counting everything made the line
+       read "3 attachments, 3 on Drive" on an account whose server has no live media */
+    const deadMedia = (DB.tombstones || {}).media || {};
+    const deadCar = (DB.tombstones || {}).carousels || {};
+    const alive = (m, dead) => !!m && !!m.id && !m.deletedAt && !dead[String(m.id)];
+    const pRecs = [];
+    (DB.projects || []).forEach(p => (p.media || []).forEach(m => { if (alive(m, deadMedia)) pRecs.push(m); }));
+    const cRecs = [];
+    (DB.carousels || []).forEach(c => {
+      if (!c || !c.id || c.deletedAt || deadCar[String(c.id)]) return;
+      (c.items || []).forEach(m => { if (alive(m, deadMedia)) cRecs.push(m); });
+    });
+    pRecs.concat(cRecs).forEach(m => recs.push(m));
+    out.records = pRecs.length;
+    out.plannerRecs = cRecs.length;
+    out.withThumbId = recs.filter(m => m && m.thumbId).length;
+    out.withDrive = recs.filter(m => m && m.driveId).length;
+    out.withServer = recs.filter(m => m && m.serverId).length;
+    const want = [...new Set(recs.filter(m => m && m.thumbId).map(m => m.thumbId))];
+    let have = 0;
+    if (want.length){
+      try {
+        const db = await Orig.open();
+        have = await new Promise((res, rej) => {
+          const tx = db.transaction('orig', 'readonly'); const st = tx.objectStore('orig'); let n = 0;
+          want.forEach(id => { const q2 = st.get('thumb:' + id); q2.onsuccess = () => { if (q2.result) n++; }; });
+          tx.oncomplete = () => res(n); tx.onerror = () => rej(tx.error);
+        });
+      } catch(e){ have = -1; }
+    }
+    out.thumbBlobs = have;
+    out.lastMedia = (typeof ImgMem !== 'undefined' && ImgMem.lastStatus) ? ImgMem.lastStatus() : '—';
+    out.mediaFails = (typeof ImgMem !== 'undefined' && ImgMem.fails) ? ImgMem.fails() : 0;
+    out.projects = (DB.projects || []).length;
+    /* what the projects list last showed: measured while it is on screen, not here */
+    try {
+      const lp = window._listPaint;
+      if (lp){ out.painted = lp.painted; out.noCover = lp.noCover; out.listAt = lp.at; }
+    } catch(e){}
+  } catch(e){}
   try {
     const db = await Orig.open();
     const rows = await new Promise(res => {
@@ -1164,7 +1546,9 @@ function storageSheetHTML(s){
       <p class="hint" style="margin-top:6px">شغلك في درايف. ده كاش بس عشان الصور تفتح بسرعة.</p></div>
       <button class="iconbtn plain" aria-label="اقفل" onclick="A.closeSheet()">${icon('close',20)}</button></div>
     <div class="list">
-      ${row('folder', 'المستخدم', mbText(s.usage) + (s.quota ? ' من ' + mbText(s.quota) : ''))}
+      ${row('folder', 'المستخدم', (s.quota && s.usage > s.quota)
+        ? (mbText(s.usage) + ' — أكتر من المساحة المتاحة')
+        : (mbText(s.usage) + (s.quota ? ' من ' + mbText(s.quota) : '')))}
       ${row('image', 'الصور والفيديوهات', mbText(s.orig))}
       ${row('camera', 'مصغرات', mbText(s.thumbs))}
       ${row('plan', 'ملفات PDF', mbText(s.files))}
@@ -1199,9 +1583,19 @@ async function sweepOrphanBytes(){
 }
 async function sweepOrphanBytesInner(){
   const live = new Set();
-  const add = m => { if (!m || !m.id) return; live.add(m.id); if (m.thumbId) { live.add('thumb:' + m.thumbId); live.add('thumbbig:' + m.thumbId); } };
+  const add = m => { if (!m || !m.id) return; live.add(m.id);
+    if (m.thumbId) { live.add('thumb:' + m.thumbId); live.add('thumbbig:' + m.thumbId); }
+    /* the first-page poster of a «لوحة تنفيذية» is a byte the record owns: without this the
+       sweep treated it as an orphan and deleted it on the next launch */
+    if (m.kind === 'plan') live.add('planposter:' + m.id); };
   (DB.projects || []).forEach(p => (p.media || []).forEach(add));
   (DB.carousels || []).forEach(c => (c.items || []).forEach(add));
+  /* the planner's own pictures are bytes a record owns as well: the slide drawn for a post,
+     keyed by the post and the workshop's fingerprint. Without this the sweep deleted them. */
+  (DB.posts || []).forEach(p => {
+    const c = (DB.carousels || []).find(x => x.id === (p.carouselId || ''));
+    if (c) live.add('postprev:' + p.id + ':' + Studio.recipeHash(c));
+  });
   let gone = 0;
   try {
     const keys = await Orig.keys();
@@ -1264,10 +1658,68 @@ async function loadThumbById(id){
     if (b){
       const u = URL.createObjectURL(b);
       _thumbUrls.set(id, u);
-      document.querySelectorAll('img[data-tid="' + id + '"]').forEach(el => { el.src = u; el.removeAttribute('data-tid'); });
+      paintThumb(id, u);
+    } else {
+      /* The record carries a thumbId but the device has no blob for it: storage was evicted,
+         or the write failed silently. Until now that painted a blank and nothing asked again.
+         Fetch the small copy and paint it into whatever is waiting on this id. */
+      const rec = mediaByThumb(id);
+      if (rec){
+        paintThumb(id, picFor(rec));
+        setTimeout(() => paintThumb(id, picFor(rec)), 1200);
+        setTimeout(() => paintThumb(id, picFor(rec)), 3500);
+        /* and if it still is not there, the tile says so and offers a retry: it used to
+           shimmer forever, which reads as "still loading" on a picture that will never come */
+        setTimeout(() => { if (thumbStillWaiting(id)) thumbFail(id); }, 4400);
+      }
     }
   } catch(e){}
   _thumbAsk.delete(id);
+}
+/* one painter for both kinds of placeholder: an <img> waiting for its source, and the
+   shimmering box a record with no copy on this device shows until the small one arrives.
+   A src-less <img> painted the browser's broken-image glyph and the file name over a video
+   that was simply not loaded yet, which reads as a broken file rather than a loading one. */
+function thumbStillWaiting(id){
+  return !!document.querySelector('.imghold[data-tid="' + id + '"], .imghold[data-mid="' + id + '"], img[data-tid="' + id + '"]');
+}
+/* the end of the retry chain: a named failure with one action, instead of a spinner that
+   never stops and a picture that never arrives */
+function thumbFail(id){
+  document.querySelectorAll('.imghold[data-tid="' + id + '"], .imghold[data-mid="' + id + '"]').forEach(el => {
+    el.classList.remove('imghold');
+    el.removeAttribute('data-tid'); el.removeAttribute('data-mid');
+    el.style.animation = 'none';
+    el.style.backgroundImage = 'none';
+    el.style.background = 'var(--surface2, #ecece4)';
+    el.innerHTML = '<button onclick="A.retryThumb(\'' + id + '\')" style="width:100%;height:100%;border:0;background:transparent;font:inherit;font-size:11px;line-height:1.5;color:#8a8a80;padding:6px">الصورة مش موجودة<br>حاول تاني</button>';
+  });
+  document.querySelectorAll('img[data-tid="' + id + '"]').forEach(el => {
+    el.removeAttribute('data-tid');
+    const box = el.parentElement;
+    if (box) box.innerHTML = '<button onclick="A.retryThumb(\'' + id + '\')" style="width:100%;height:100%;border:0;background:transparent;font:inherit;font-size:11px;line-height:1.5;color:#8a8a80;padding:6px">الصورة مش موجودة<br>حاول تاني</button>';
+  });
+}
+function paintThumb(id, url){
+  if (!url) return;
+  document.querySelectorAll('img[data-tid="' + id + '"], .imghold[data-tid="' + id + '"], .imghold[data-mid="' + id + '"]').forEach(el => {
+    if (el.tagName === 'IMG'){
+      el.src = url; el.removeAttribute('data-tid');
+    } else {
+      el.style.backgroundImage = 'url("' + url + '")';
+      el.style.backgroundSize = 'cover';
+      el.style.backgroundPosition = 'center';
+      el.style.animation = 'none';
+      el.removeAttribute('data-tid'); el.removeAttribute('data-mid');
+    }
+    el.classList.remove('imghold');
+  });
+}
+function mediaByThumb(tid){
+  const hit = (list) => (list || []).find(m => m && (m.thumbId === tid || m.id === tid));
+  for (const p of (DB.projects || [])){ const m = hit(p.media); if (m) return m; }
+  for (const c of (DB.carousels || [])){ const m = hit(c.items); if (m) return m; }
+  return null;
 }
 /* the cover of a project is drawn the full width of the phone: at DPR 3 that is about
    1070 device pixels, so a 420 thumbnail is a 2.5x upscale. One 1080 copy per photo is
@@ -1322,8 +1774,22 @@ function thumbOf(m, big){
 }
 async function hydrateThumbs(){
   const ids = [], seen = new Set();
+  /* Every record can have a thumb on the device, not only the ones that arrived with a
+     thumbId. A record that came in from the server or from an older build has no thumbId,
+     and its small copy is stored under its own id (that is what the fetch writes). Skipping
+     those records here meant every cold start fetched each of their covers over the network
+     again: the projects list sat empty and took 10-20 seconds to paint. Now the device copy
+     is read back for them too, and adopted as their thumbId so the rest of the app treats
+     it as held. */
   const scan = list => (list || []).forEach(m => {
-    if (m && m.thumbId && !_thumbUrls.has(m.thumbId) && !seen.has(m.thumbId)){ seen.add(m.thumbId); ids.push(m.thumbId); }
+    if (!m || !m.id) return;
+    const tid = m.thumbId || (typeof isPdfMedia === 'function' && isPdfMedia(m) ? '' : m.id);
+    if (!tid) return;
+    if (_thumbUrls.has(tid)){
+      if (!m.thumbId && _thumbUrls.has(m.id)) m.thumbId = m.id;
+      return;
+    }
+    if (!seen.has(tid)){ seen.add(tid); ids.push(tid); }
   });
   (DB.projects || []).forEach(p => scan(p.media));
   (DB.carousels || []).forEach(c => scan(c.items));
@@ -1347,6 +1813,10 @@ async function hydrateThumbs(){
   } catch(e){ return 0; }
   let n = 0;
   blobs.forEach((b, id) => { _thumbUrls.set(id, URL.createObjectURL(b)); n++; });
+  /* adopt the id we read it under, so a record without a thumbId is a record with one now */
+  const adopt = list => (list || []).forEach(m => { if (m && m.id && !m.thumbId && _thumbUrls.has(m.id)) m.thumbId = m.id; });
+  (DB.projects || []).forEach(p => adopt(p.media));
+  (DB.carousels || []).forEach(c => adopt(c.items));
   if (n && typeof render === 'function') { try { render(); } catch(e){} }
   return n;
 }
@@ -1446,7 +1916,9 @@ function upText(m){
   if (!m) return '';
   if (m.driveId) return ' · في الدرايف';
   if (m.driveState === 'up') return ' · بيرفع ' + Math.max(0, Math.min(100, Math.round(m.drivePct || 0))) + '%';
-  if (m.driveState === 'error') return m.driveError === 'no-local-copy' ? ' · الأصل مش على التليفون' : ' · وقف، هيكمّل لوحده';
+  if (m.driveState === 'error') return m.driveError === 'no-local-copy' ? ' · الأصل مش على التليفون'
+    : m.driveError === 'too_large' ? ' · أكبر من ٩٥ ميجا'
+    : ' · وقف، هيكمّل لوحده';
   return '';
 }
 function findProjectByMedia(mid){
@@ -1484,7 +1956,9 @@ const Up = {
     if (!sessionAllowsWrite() || !Drive.connected()) return;
     (DB.projects || []).forEach(p => (p.media || []).forEach(m => {
       if (m.sample || m.driveId) return;
-      if (m.driveState === 'up' || UPQ.get(m.id)) Up.add(p.id, m.id);
+      /* a record that failed once stayed failed for good: the queue only knew about
+         interrupted uploads, so «جرّب تاني» had nothing to restart */
+      if (m.driveState === 'up' || m.driveState === 'error' || UPQ.get(m.id)) Up.add(p.id, m.id);
     }));
   }
 };
@@ -1855,7 +2329,11 @@ const Drive = {
     m.driveState = 'up'; m.drivePct = m.drivePct || 0; delete m.driveError;
     save(); upPaint(m.id);
     try {
-      m.driveId = viaServer ? await uploadViaServer(p, m, blob) : await Drive.upload(p, m, blob);
+      const sid = viaServer ? await uploadViaServer(p, m, blob) : await Drive.upload(p, m, blob);
+      /* the server's own id is the only one it can answer for: it becomes m.serverId, while
+         m.id stays the key of the phone's copy and of the picker. driveId is kept equal to it
+         so nothing that asks "has this been stored?" starts a second upload. */
+      m.serverId = sid; m.driveId = sid;
       m.driveState = 'done'; m.drivePct = 100; delete m.driveError;
       UPQ.del(m.id);
       try { await Orig.del(m.id); } catch(e){}
@@ -1880,15 +2358,48 @@ const _driveBlobs = new Map();
    Google file id from the old browser-connected path. */
 function isServerMediaId(id){ return /^m-[a-z0-9]+$/i.test(String(id || '')); }
 
+function isAndroidDevice(){ try { return /android/i.test(navigator.userAgent || ''); } catch(e){ return false; } }
+/* Android has no PDF viewer of its own: a plain link downloads. An intent asks the system
+   for an app that handles application/pdf, and the browser is the fallback if none answers. */
+function pdfIntentUrl(absUrl){
+  try{
+    const u = new URL(absUrl);
+    return 'intent://' + u.host + u.pathname + u.search +
+      '#Intent;scheme=' + u.protocol.replace(':','') +
+      ';type=application/pdf;action=android.intent.action.VIEW' +
+      ';S.browser_fallback_url=' + encodeURIComponent(absUrl) + ';end';
+  }catch(e){ return ''; }
+}
+/* the system reader fetches this URL itself and carries none of our cookies, so the Worker
+   mints a ten-minute ticket that names this one record */
+async function mediaTicketUrl(m){
+  const r = await fetch('/api/media/' + encodeURIComponent(m.driveId || m.id) + '?sign=1', { credentials: 'same-origin' });
+  const j = await r.json().catch(() => null);
+  if (!j || !j.ok || !j.url) throw new Error('no_ticket');
+  return new URL(j.url, location.origin).href;
+}
+window.pdfIntentUrl = pdfIntentUrl;
+window.isAndroidDevice = isAndroidDevice;
+
 /* The browser's upload path: multipart to POST /api/media. No Google token, no googleapis.com
    call, and the record that comes back is the id the read path uses. */
 async function uploadViaServer(p, m, blob){
   const name = (m.label || 'file') + (/jpe?g/i.test(m.mime || '') ? '.jpg' : /png/i.test(m.mime || '') ? '.png' : '');
   const fd = new FormData();
+  /* the record id the phone already made is the id the server files the row under and the
+     KV thumb under, so there is nothing left to map back */
+  if (m && m.id) fd.append('id', m.id);
   fd.append('file', blob, name);
   fd.append('label', m.label || 'ملف');
   fd.append('kind', m.kind || 'file');
   fd.append('projectId', (p && p.id) || '');
+  try {
+    const tid = (m && (m.thumbId || m.id)) || '';
+    if (tid){
+      const tb = await Orig.get('thumb:' + tid);
+      if (tb && tb.size && tb.size <= 512 * 1024) fd.append('thumb', tb, 'thumb.jpg');
+    }
+  } catch(e){}
   const r = await fetch('/api/media', { method: 'POST', body: fd });
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j || !j.ok || !j.media || !j.media.id) throw new Error((j && j.error) || ('media_' + r.status));
@@ -1899,8 +2410,14 @@ async function driveBlob(id){
   if (_driveBlobs.has(id)) return _driveBlobs.get(id);
   let b;
   if (isServerMediaId(id)){
-    const r = await fetch('/api/media/' + encodeURIComponent(id));
-    if (!r.ok) throw new Error('media-' + r.status);
+    /* the worker mints the owner token per request; if Google refuses it once the app
+       waits a beat and asks again rather than showing him an error he cannot act on */
+    let r = await fetch('/api/media/' + encodeURIComponent(id));
+    if (r.status === 503){
+      await new Promise((res) => setTimeout(res, 900));
+      r = await fetch('/api/media/' + encodeURIComponent(id));
+    }
+    if (!r.ok) throw new Error(r.status === 503 ? 'media-busy' : 'media-' + r.status);
     b = await r.blob();
   } else {
     await Drive.ensureToken();
@@ -1915,10 +2432,19 @@ async function driveBlob(id){
 let _pdfjs = null;
 async function loadPdfJs(){
   if (_pdfjs) return _pdfjs;
-  const mod = await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.6.82/build/pdf.min.mjs');
-  mod.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.6.82/build/pdf.worker.min.mjs';
-  _pdfjs = mod;
-  return mod;
+  /* the reader's engine ships with the app: a document he owns must not depend on a CDN
+     being reachable from his phone. The CDN stays as the second try, never the first. */
+  const bases = ['/pdfjs/', 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.6.82/build/'];
+  let last = null;
+  for (const b of bases){
+    try{
+      const mod = await import(b + 'pdf.min.mjs');
+      mod.GlobalWorkerOptions.workerSrc = b + 'pdf.worker.min.mjs';
+      _pdfjs = mod;
+      return mod;
+    }catch(e){ last = e; }
+  }
+  throw last || new Error('pdfjs');
 }
 const pdfState = { doc: null, blob: null, token: 0 };
 const lbZ = new Map();          // slide index -> zoom level
@@ -1946,12 +2472,13 @@ async function lbBuildPages(){
   if (lbIsPdf(cur)){
     let blob = null;
     try {
-      if (cur.driveId && Drive.connected() && !Drive.mock()) blob = await driveBlob(cur.driveId);
-      if (!blob && cur.src) blob = blobOf(cur.src, cur.mime || 'application/pdf');
-      /* the bytes a plan was added with live on this phone: the file cache first, then the
-         originals store, so a PDF opens without Drive and without an inline copy */
+      /* cheapest first: this phone, then our own media route (the Worker reaches the owner's
+         Drive with its own token, so a signed-in phone reads its own file without any Google
+         sign-in), then a browser Drive token if this device happens to hold one */
       if (!blob) blob = await FileCache.get(cur.id);
       if (!blob) blob = await Orig.get(cur.id);
+      if (!blob && cur.src) blob = blobOf(cur.src, cur.mime || 'application/pdf');
+      if (!blob) { try { blob = await driveBlob(cur.driveId || cur.id); } catch(e){} }
       if (blob && !(await FileCache.get(cur.id))) { try { await FileCache.put(cur.id, blob); } catch(e){} }
       if (!blob) { lbPages = [{ mid: cur.id, page: 1 }]; lbIdx = 0; return; }
       const doc = await loadPdfDoc(blob);
@@ -2052,6 +2579,24 @@ async function paintPdfPage(i, z){
     cv.style.width = Math.round(cssW * zz) + 'px';
     await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
     if (tok !== pdfState.token) return;
+    /* the first page doubles as the plan's tile in the project grid: drawn once here, kept */
+    try {
+      if (e.page === 1 && e.mid && typeof _planPoster !== 'undefined' && !_planPoster.has(e.mid)){
+        const k = Math.min(1, 420 / Math.max(1, cv.width));
+        const small = document.createElement('canvas');
+        small.width = Math.max(1, Math.round(cv.width * k));
+        small.height = Math.max(1, Math.round(cv.height * k));
+        small.getContext('2d').drawImage(cv, 0, 0, small.width, small.height);
+        const poster = small.toDataURL('image/jpeg', 0.72);
+        _planPoster.set(e.mid, poster);
+        /* the same small JPEG goes into the device store the grid already reads, so the tile
+           still has its sheet after a reload; one blob per plan, no record and no sync */
+        try { Orig.put('planposter:' + e.mid, blobOf(poster, 'image/jpeg')); } catch(err){}
+        /* and on the device, where a thumbnail lives, so the grid still shows the sheet after
+           a reload without drawing the PDF again */
+        small.toBlob(b => { if (b) { try { Orig.put('planposter:' + e.mid, b); } catch(err){} } }, 'image/jpeg', 0.72);
+      }
+    } catch(err){}
     view.innerHTML = '';
     view.appendChild(cv);
     view._baseW = cssW;
@@ -2078,6 +2623,13 @@ function lbCurrentIndex(){
   return best;
 }
 
+/* a file name is left-to-right text: inside an RTL line its digits, dots and dashes
+   reorder, so «rend1_1080x1350.png-1» came out mangled. An isolate keeps the name as written
+   and leaves the Arabic around it alone. */
+function bidiName(s){
+  const v = String(s == null ? '' : s);
+  return /[A-Za-z0-9]/.test(v) ? '\u2066' + v + '\u2069' : v;
+}
 function lbTitleFor(i){
   const m = lbMediaAt(i); if (!m) return { title: 'مرفق', sub: '' };
   const total = lbPages.length;
@@ -2097,7 +2649,7 @@ function lbSyncChrome(){
   const t = lbTitleFor(i);
   const b = document.querySelector('.lbtitle b');
   const sp = document.querySelector('.lbtitle span');
-  if (b) b.textContent = t.title;
+  if (b) b.textContent = bidiName(t.title);
   if (sp) sp.textContent = t.sub;
   /* the resolution line lives in the header, where nothing can sit on top of it */
   const dimsEl = document.getElementById('lbdims');
@@ -2173,6 +2725,10 @@ async function lbLoadOrig(i){
     const dimsEl = document.getElementById('lbdims');
     if (dimsEl && lbCurrentIndex() === i) dimsEl.textContent = (hint ? hint.textContent : '').trim();
   };
+  /* the line under the picture is read from the element that is actually on screen, never
+     from the record's stored size: if the original has not arrived yet it says so, and if it
+     failed it says that and names the size of the copy it is showing */
+  say(icon('cloud', 13) + ' بيفتح الأصل…');
   const dims = () => {
     const w = isVid ? el.videoWidth : el.naturalWidth;
     const h = isVid ? el.videoHeight : el.naturalHeight;
@@ -2182,9 +2738,11 @@ async function lbLoadOrig(i){
   let touched = false;
   const report = (fromDrive, fromDevice) => {
     const d = dims();
-    const tag = fromDrive ? 'الأصلي' : fromDevice ? 'الأصلي من التليفون' : 'نسخة مضغوطة';
+    const tag = fromDrive ? 'الأصلي' : fromDevice ? 'الأصلي من التليفون' : 'نسخة مصغرة';
     say(icon(fromDrive || fromDevice ? 'cloud' : 'image', 13) + ' ' + tag + (d ? ' ' + d : '') +
-        (fromDrive || fromDevice ? '' : ' — الأصلي مش متاح'));
+        (fromDrive || fromDevice ? '' : ' — الأصل مش بيوصل'));
+    /* the line stays — it is what tells him he is looking at the full image, not a shrunken
+       copy — but the «حدد الأصل» prompt beside it is gone with the rest of that family. */
   };
   const tryURL = url => new Promise(res => {
     el._origState = 'loading'; touched = true;
@@ -2192,12 +2750,33 @@ async function lbLoadOrig(i){
     const bad = () => { clearTimeout(tm); el._origState = ''; res(false); };
     /* a source that never fires load must not leave the thumbnail standing as if it were
        the original: after eight seconds the next source gets its turn */
-    const tm = setTimeout(() => { if (el._origState === 'loading') bad(); }, 8000);
+    /* a real phone photo is several megabytes: eight seconds on mobile data gave up and
+       dropped to the thumbnail while the original was still coming */
+    const tm = setTimeout(() => { if (el._origState === 'loading') bad(); }, 25000);
     el.addEventListener(isVid ? 'loadedmetadata' : 'load', ok, { once: true });
     el.addEventListener('error', bad, { once: true });
     el.src = url;
     if (isVid) el.load();
   });
+  /* the server's own copy: every upload since the Worker took over lives in the owner's
+     Drive behind /api/media/<id>, and this viewer used to ask for it only on the old
+     browser-Drive path — so on a signed-in phone it fell straight through to the compressed
+     copy and said «الأصلي مش متاح» over a pixelated image */
+  const serverId = [m.driveId, m.serverId, m.id].find(v => typeof v === 'string' && isServerMediaId(v)) || '';
+  /* a video is played where it lives. Handing the element the server URL lets the browser
+     stream it and seek inside it; pulling the whole file into memory as a blob first is
+     what makes a real phone video sit on a black frame. Only a record the server actually
+     holds gets that URL: a record still waiting to upload would 404 first. */
+  const serverCopy = [m.driveId, m.serverId].find(v => typeof v === 'string' && isServerMediaId(v)) || '';
+  if (isVid && serverCopy){
+    try { if (await tryURL('/api/media/' + encodeURIComponent(serverCopy))){ report(true, false); return; } } catch(e){}
+  }
+  if (serverId){
+    try {
+      const blob = await driveBlob(serverId);
+      if (await tryURL(URL.createObjectURL(blob))){ report(true, false); return; }
+    } catch(e){}
+  }
   if (m.driveId && Drive.connected() && !Drive.mock()){
     try {
       await Drive.ensureToken();
@@ -2235,19 +2814,17 @@ function renderLb(){
   const isPdf = lbIsPdf(m);
   lb.innerHTML = `<div class="lbbar">
       <button class="iconbtn plain" onclick="A.closeLightbox()" aria-label="رجوع">${icon('back')}</button>
-      <div class="lbtitle"><b>${esc(t.title)}</b><span>${esc(t.sub)}</span><i class="lbdims" id="lbdims"></i></div>
-      <button class="iconbtn plain" onclick="A.deleteMedia('${lbPid}','${m.id}')" aria-label="امسح" style="color:var(--danger)">${icon('trash',19)}</button>
+      <div class="lbtitle"><b dir="auto">${esc(bidiName(t.title))}</b><span>${esc(t.sub)}</span><i class="lbdims" id="lbdims"></i></div>
     </div>
     <div class="lbstage" id="lbstage"><div class="lbswipe" id="lbswipe">${slides}</div></div>
     ${multi ? `<div class="lbnav"><button class="iconbtn prev" onclick="A.lbPrev()" ${lbIdx===0?'disabled style="opacity:.35"':''} aria-label="اللي قبله">${icon('back')}</button>
       <span class="lbdots">${lbPages.map((_,i)=>`<i class="${i===lbIdx?'on':''}" onclick="A.lbGo(${i})"></i>`).join('')}</span>
       <button class="iconbtn next" onclick="A.lbNext()" ${lbIdx===lbPages.length-1?'disabled style="opacity:.35"':''} aria-label="اللي بعده">${icon('fwd')}</button></div>` : ''}
     <div class="lbbot">
-      <button class="btn tonal" onclick="A.closeLightbox()">${icon('back',17)} رجوع</button>
       ${isPdf ? `<button class="btn primary" onclick="A.openInReader('${lbPid}','${m.id}')">${icon('upload',17)} افتح في قارئ PDF</button>`
-        : isVideo(m) || (!isImage(m) && !isVideo(m)) ? `<button class="btn tonal" onclick="A.shareFile('${lbPid}','${m.id}')">${icon('upload',17)} شارك</button>`
+        : isVideo(m) || (!isImage(m) && !isVideo(m)) ? `<button class="btn tonal" onclick="A.shareFile('${lbPid}','${m.id}')" aria-label="شارك">${icon('upload',17)}</button>`
         : ((findProject(lbPid) || {}).cover === m.id
-            ? `<button class="btn tonal" disabled aria-disabled="true">${icon('check',17)} الغلاف الحالي</button>`
+            ? `<span class="sub" style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px">${icon('check',16)} الغلاف الحالي</span>`
             : `<button class="btn primary" onclick="A.setCover('${lbPid}','${m.id}')">${icon('check',17)} خليه الغلاف</button>`)}
     </div>`;
   const sw = lbSwipeEl();
@@ -2400,7 +2977,12 @@ function routeOf(){ return location.hash.replace(/^#/, '') || '/'; }
 const routeCache = new Map();
 const USE_ROUTE_CACHE = true;
 let hashNav = false;
-const CACHEABLE = h => h === '/' || h === '' || h.indexOf('/studio') === 0 || h.indexOf('/p/') === 0 || h.indexOf('/plan') === 0 || h.indexOf('/settings') === 0 || h.indexOf('/account') === 0 || h.indexOf('/clients') === 0 || h.indexOf('/client/') === 0;
+/* the projects list is NOT cached as DOM any more. It was: coming back from a project
+   restored the fragment that had been stored before the covers were in memory, so every
+   tile came back empty and nothing asked for the picture again — the covers only reappeared
+   after an unrelated repaint. Rebuilding the list is cheap and always reflects what the page
+   actually holds. */
+const CACHEABLE = h => h !== '/' && h !== '' && (h.indexOf('/studio') === 0 || h.indexOf('/p/') === 0 || h.indexOf('/plan') === 0 || h.indexOf('/settings') === 0 || h.indexOf('/account') === 0 || h.indexOf('/clients') === 0 || h.indexOf('/client/') === 0);
 function depthOf(h){
   if (!h || h === '/') return 0;
   if (h.indexOf('/p/') === 0) return 1;
@@ -2434,10 +3016,13 @@ function studioSig(){
   } catch(e){ return ''; }
 }
 function cacheKey(h){
-  return h + '|' + DBREV + '|' + pQuery + '|' + mFilter
+  /* the image generation is part of the key: a fragment built while a cover was still
+     loading must never be handed back once the picture is held */
+  return h + '|' + DBREV + '|' + imgGen() + '|' + pQuery + '|' + mFilter
     + (h.indexOf('/plan') === 0 ? '|' + calY + '-' + calM : '');
 }
 function render(){
+  try { applyPalette(); } catch(e){}
   const bootEl = document.getElementById('boot');
   if (bootEl) bootEl.remove();
   const hash = routeOf();
@@ -2466,6 +3051,7 @@ function render(){
     curRoute = hash;
     v0.classList.remove('route');
     if (hash.startsWith('/studio')) requestAnimationFrame(() => { try { studioDrawPreviews(); } catch(e){} });
+    if (hash.startsWith('/plan') || hash.startsWith('/board') || hash.startsWith('/post/')) setTimeout(() => { try { fillPostPreviews(); } catch(e){} try { hydratePostViewer(); } catch(e){} }, 60);
     if (changed) animateView(v0, prevPath, hash);
     try { navPaint(); } catch(e){}
     requestAnimationFrame(() => { if (v0) v0.scrollTop = y; });
@@ -2496,8 +3082,10 @@ function render(){
     while (routeCache.size > 4) routeCache.delete(routeCache.keys().next().value);
   }
   v.innerHTML = html;
+  try { if (typeof _snapListPaint === 'function') _snapListPaint(); } catch(e){}
   routeCache.delete(hash);
   if (hash.startsWith('/studio')) requestAnimationFrame(() => { try { studioDrawPreviews(); } catch(e){} });
+  if (hash.startsWith('/plan') || hash.startsWith('/board') || hash.startsWith('/post/')) setTimeout(() => { try { fillPostPreviews(); } catch(e){} try { hydratePostViewer(); } catch(e){} }, 60);
   /* the install hint sits exactly where the post screen's save bar lives */
   if (hash.startsWith('/post/') && window.__removePill) { try { window.__removePill(); } catch(e){} }
   v.classList.remove('route');
@@ -2516,6 +3104,10 @@ let prevPath = '/';
 function pushSentinel(){ try { history.pushState({ app:true }, '', location.href); } catch(e){} }
 function guardBack(){
   window.addEventListener('popstate', () => {
+    /* the studio's crop preview owns its own history entry: its popstate closes the preview
+       and must never be forwarded one more step, or back from the preview walks out of the
+       studio to whatever route came before it */
+    if (window.__cropOpen) return;
     if (lbOpen) { A.closeLightbox(); return; }
     if (sheetOpen) { closeSheet(); return; }
     if (routeOf() !== prevPath) return;
@@ -2568,6 +3160,7 @@ async function localResetOnce(){
   try { await Archive.put(meta); } catch(e){}
   DB.projects = []; DB.posts = []; DB.carousels = [];
   DB.tombstones = { projects:{}, posts:{}, carousels:{} };
+  DB.tombstoneRecs = {}; DB.tombstoneLocalOnly = {};
   DB.sync = { lastSyncAt:0, lastResult:null, pending:false };
   /* the one-time reset must not decide that the intro was already seen: on a fresh install
      that is what made the first-run walk never appear */
@@ -2595,7 +3188,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (DB.settings && DB.settings.localResetV1) boot();
   else localResetOnce().then(boot).catch(boot);
   setTimeout(() => { try { backfillThumbs(); } catch(e){} }, 2500);
-  setTimeout(() => { try { hydrateThumbs(); } catch(e){} }, 120);
+  setTimeout(() => { try { hydrateThumbs().then(() => { window.__thumbsGate = false; try { render(); } catch(e){}; }).catch(() => { window.__thumbsGate = false; }); } catch(e){ window.__thumbsGate = false; } }, 120);
   guardBack();
   pushSentinel();
   /* a half-sent upload picks up where it stopped: on boot, when the network comes back,
@@ -2622,6 +3215,18 @@ window.A = A;
 A.pdfZoom = function(d){ const i = lbCurrentIndex(); const z = lbZ.get(i) || 1; const sl = lbSlideEl(i); lbSetZoom(i, Math.max(1, Math.min(4, z * (d > 0 ? 1.6 : 1 / 1.6))), null, !!(sl && sl.querySelector('canvas'))); };
 A.studioRerender = function(){ render(); };
 A.studioBuild = function(){ return studioBuild(); };
+/* try the pull again from the failure card: the wait has to be able to start over, so the
+   flags the skeleton and the card read are cleared first */
+A.syncRetry = function(){
+  try {
+    Sync.pullTimedOut = false; Sync.settled = 0; Sync.done = 0;
+    Sync.apiError = ''; Sync.lastError = '';
+    if (Sync._watchTimer){ clearTimeout(Sync._watchTimer); Sync._watchTimer = null; }
+    const el = document.getElementById('api-strip'); if (el) el.remove();
+  } catch(e){}
+  try { render(); } catch(e){}
+  try { Sync.run().catch(() => {}); } catch(e){}
+};
 let pickSel = [], pickPid = null, pickAddBusy = false;
 A.studioPick = function(pid){
   pickSel = [];
@@ -2690,17 +3295,21 @@ function renderPickSheet(){
     _pickHydrating = true;
     hydrateThumbs().then(n => { _pickHydrating = false; if (n) renderPickSheet(); }).catch(() => { _pickHydrating = false; });
   }
+  const _prevChips = document.querySelector('#sheet .pchips');
+  const _prevScroll = _prevChips ? _prevChips.scrollLeft : 0;
   openSheet(`<div class="sheethead"><div><h3>من مشروع</h3>
       <p class="hint" style="margin-top:6px">دوس على اللي عايزه — تقدر تختار كذا واحد وتنقل بين المشاريع</p></div>
       <button class="iconbtn plain" aria-label="اقفل" onclick="A.closeSheet()">${icon('close',20)}</button></div>
     <div class="pchips">${ps.map(x => `<button class="pchip ${x.id === pickPid ? 'on' : ''}" onclick="A.pickProject('${x.id}')">${esc(x.name)}</button>`).join('')}</div>
     ${ms.length ? `<div class="pgrid">${ms.map(m => {
       const sel = pickSel.some(s => s.mid === m.id);
-      /* the same source the projects list uses: media added through the project sheet keeps
-         its picture in the originals store (thumbId), never in m.thumb or m.src */
-      const th = thumbOf(m) || m.poster || (isImage(m) ? imgSrc(m.src || '') : '');
+      /* the same source the projects list uses: a copy in the originals store (thumbId) paints
+         first, then the picture this page already holds, then the one request for it. A record
+         that lives on the server shows a loading box, never the "no picture" icon. */
+      const th = picFor(m);
+      const waiting = !th && isImage(m) && !!(m.driveId || m.thumbId);
       return `<button class="ptile ${sel ? 'on' : ''}" onclick="A.pickToggle('${p.id}','${m.id}')">
-        ${th ? `<img src="${imgSrc(th)}" alt="" loading="lazy" decoding="async">` : `<span class="pico">${icon(mKind(m.kind).icon,20)}</span>`}
+        ${th ? `<img src="${imgSrc(th)}" alt="" decoding="async">` : waiting ? `<span class="pico imghold" data-mid="${m.id}"></span>` : `<span class="pico">${mKind(m.kind).icon ? icon(mKind(m.kind).icon,20) : ''}</span>`}
         ${isVideo(m) ? `<span class="pvid">${icon('video',13)}</span>` : ''}
         ${sel ? `<span class="ptick">${icon('check',13)}</span>` : ''}
       </button>`;
@@ -2708,5 +3317,9 @@ function renderPickSheet(){
     <div class="btnrow" style="margin-top:12px">
       <button class="btn primary" onclick="A.pickAdd()" ${pickSel.length ? '' : 'disabled style="opacity:.5"'}>إضافة (${pickSel.length})</button>
     </div>`);
+  try {
+    const _nextChips = document.querySelector('#sheet .pchips');
+    if (_nextChips && _prevScroll) _nextChips.scrollLeft = _prevScroll;
+  } catch(e){}
 }
 function isPdfMedia(m){ return (m.mime || '') === 'application/pdf' || m.kind === 'plan'; }

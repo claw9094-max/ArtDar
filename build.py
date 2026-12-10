@@ -1,8 +1,5 @@
-import json, os, time, shutil, sys
-# paths derive from this file so the tree builds wherever it is unpacked.
-here=os.path.dirname(os.path.abspath(__file__))
-base=here
-outdir=os.path.abspath(os.environ.get('OUT', os.path.join(here,'..','build')))
+import json, os, time, shutil
+base='/downloads/app'
 stamp=str(int(time.time()))
 import re, base64
 def extract_fonts(css_text, prefix, outdir):
@@ -20,22 +17,39 @@ def extract_fonts(css_text, prefix, outdir):
         open(os.path.join(outdir,name),'wb').write(base64.b64decode(um.group(1)))
         return '@font-face{'+block.replace(um.group(0), f"url(fonts/{name})")+'}'
     return re.sub(r"@font-face\{([^}]*)\}", repl, css_text)
-_fdir=os.path.abspath(os.path.join(outdir,'..','_fonts_tmp'))
+_fdir='/downloads/_fonts_tmp'
 shutil.rmtree(_fdir, ignore_errors=True)
 css=extract_fonts(open(f'{base}/styles.css',encoding='utf-8').read(),'a',_fdir)+'\n'+extract_fonts(open(f'{base}/fonts-src.css',encoding='utf-8').read(),'p',_fdir)
-# GATE=1 ships the sign-in gate and is the only supported build in this source drop.
-# CLIENTS=1 adds the clients tab.
-if os.environ.get('GATE','0') != '1':
-    raise SystemExit('GATE=1 is required: this drop builds the shipped configuration only.')
-gate = True
+# default build = the three tabs only, no gate, no clients module.
+# GATE=1 ships the sign-in gate; CLIENTS=1 adds the clients tab (kept out of deploys).
+gate = os.environ.get('GATE','0') == '1'
 clients = os.environ.get('CLIENTS','0') == '1'
-js=(open(f'{base}/app.js').read()+'\n'+open(f'{base}/app2.js').read()+'\n'+open(f'{base}/sync.js').read()+'\n'+open(f'{base}/session.js').read()+'\n'+open(f'{base}/app3.js').read()+(('\n'+open(f'{base}/clients.js').read()) if clients else ''))
-# the local dev flag that skipped the gate is not part of this drop. Every read of it is
-# compiled out, so the served file holds no switch anyone could type into the console.
-js = js.replace('window.__NOGATE', 'false')
+# PREVIEW=1 builds the test deployment: the gate plus a hostname-bound sign-in bypass that
+# exists in this tree and nowhere else. A production build never reads preview.js at all.
+preview = os.environ.get('PREVIEW','0') == '1'
+js=((open(f'{base}/nogate.js').read()+'\n' if not gate else '')+open(f'{base}/imgcache.js').read()+'\n'+open(f'{base}/app.js').read()+'\n'+open(f'{base}/app2.js').read()+'\n'+open(f'{base}/sync.js').read()+'\n'+open(f'{base}/session.js').read()+'\n'+open(f'{base}/app3.js').read()+(('\n'+open(f'{base}/clients.js').read()) if clients else ''))
+# the flag that skips the sign-in gate exists for local work only. In a build that ships the
+# gate the hook is compiled out entirely: every read of it becomes the constant it would have
+# had, so the served file holds no switch anyone could type into the console.
+if gate:
+    js = js.replace('window.__NOGATE', 'false')
+if preview:
+    js = js + '\n' + open(f'{base}/preview.js').read()
 tpl=open(f'{base}/index.tpl.html').read()
 asset=f'a/{stamp}/'
 html=(tpl.replace('__ASSET_BASE__',asset).replace('__BUILD__',stamp))
+# The stylesheet ships inside the page. A phone once sat with the app open and no styles at
+# all while /a/<build>/app.css answered 200 to every client we could measure: the sheet was
+# reachable, the page simply never applied it. Inlining removes the request, the relative
+# path, the cache entry and the worker from that failure entirely - if the HTML arrives, the
+# app is styled. The versioned file is still written for anything that asks for it.
+_html_link='<link rel="stylesheet" href="'+asset+'app.css">'
+if os.environ.get('INLINE','0')=='0':
+    pass  # INLINE=0 keeps the external stylesheet, for isolating the inlining change only
+elif _html_link in html:
+    html=html.replace(_html_link, '<style>\n'+css+'\n</style>')
+else:
+    raise SystemExit('inline css: stylesheet link not found in index')
 
 def put(path, data, binary=False):
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -43,10 +57,10 @@ def put(path, data, binary=False):
         fh.write(data)
 
 # local (file:// testing) tree
-put(f'{outdir}/{asset}app.css', css); put(f'{outdir}/{asset}app.js', js)
-put(outdir+'/index.html', html)
+put(f'/downloads/{asset}app.css', css); put(f'/downloads/{asset}app.js', js)
+put('/downloads/bashmohandes.html', html)
 for f in os.listdir(_fdir):
-    put(f'{outdir}/{asset}fonts/'+f, open(_fdir+'/'+f,'rb').read(), True)
+    put(f'/downloads/{asset}fonts/'+f, open(_fdir+'/'+f,'rb').read(), True)
 # one master logo in the repo; every icon and mark below is derived from it here,
 # so the next logo change is one file (app/logo/master.jpg)
 from PIL import Image
@@ -111,10 +125,10 @@ manifest={
    {"src":"icons/logo-512-maskable.png","sizes":"512x512","type":"image/png","purpose":"maskable"}
  ]
 }
-put(outdir+'/manifest.webmanifest', json.dumps(manifest, ensure_ascii=False, indent=1))
+put('/downloads/manifest.webmanifest', json.dumps(manifest, ensure_ascii=False, indent=1))
 
 # deploy tree
-dep=outdir
+dep=os.environ.get('OUT') or ('/downloads/preview' if preview else '/downloads/deploy')
 put(f'{dep}/{asset}app.css', css); put(f'{dep}/{asset}app.js', js)
 put(dep+'/index.html', html)
 for f in os.listdir(_fdir):
@@ -155,6 +169,20 @@ self.addEventListener('activate', e => {
     .then(keys => Promise.all(keys.filter(k => k !== 'shell-'+V).map(k => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
+/* A missing path under /a/ answers 200 with the app's HTML (Pages fallback), so caching
+   any ok response as app.css leaves a phone unstyled until it clears site data. A response
+   is stored only when its type matches the file it claims to be, and a wrong entry is
+   dropped instead of served again. Cached assets also refresh in the background, so a
+   poisoned entry heals on the next load by itself. */
+const TYPES={css:/text\/css/,js:/javascript/,mjs:/javascript/,json:/application\/json/,webmanifest:/application\/(manifest|json)/,png:/image\//,jpg:/image\//,jpeg:/image\//,webp:/image\//,svg:/image\/svg/,gif:/image\//,ico:/image\//,woff2:/font\//,woff:/font\//,ttf:/font\//};
+function wantType(p){const m=/\.([a-z0-9]+)$/i.exec(p);return m?(TYPES[m[1].toLowerCase()]||null):null;}
+function rightType(req,res){const w=wantType(new URL(req.url).pathname);if(!w)return true;return w.test(res.headers.get('content-type')||'');}
+function keep(req,res){
+  if(!res||!res.ok||!rightType(req,res))return Promise.resolve();
+  /* store only a body that has been read to the end: a response cut off mid-stream gets
+     stored as a truncated file and every later read of it fails */
+  return res.clone().arrayBuffer().then(buf=>caches.open('shell-'+V).then(c=>c.put(req,new Response(buf,{status:res.status,statusText:res.statusText,headers:res.headers})))).catch(()=>{});
+}
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
@@ -162,24 +190,27 @@ self.addEventListener('fetch', e => {
   if (url.origin !== location.origin) return;
   if (req.mode === 'navigate') {
     e.respondWith(fetch(req).then(r => {
-      const cp = r.clone();
-      caches.open('shell-'+V).then(c => c.put('/', cp)).catch(()=>{});
+      if (r && r.ok && /text\/html/.test(r.headers.get('content-type')||'')) { const cp = r.clone(); caches.open('shell-'+V).then(c => c.put('/', cp)).catch(()=>{}); }
       return r;
     }).catch(() => caches.match('/').then(hit => hit || caches.match('/index.html'))));
     return;
   }
   if (/^\/(a|icons)\//.test(url.pathname)) {
-    e.respondWith(caches.match(req).then(hit => hit || fetch(req).then(r => {
-      if (r && r.ok) { const cp = r.clone(); caches.open('shell-'+V).then(c => c.put(req, cp)).catch(()=>{}); }
+    e.respondWith((async () => {
+      const hit = await caches.match(req);
+      if (hit && rightType(req, hit)) return hit;
+      if (hit) { const c = await caches.open('shell-'+V); await c.delete(req).catch(()=>{}); }
+      const r = await fetch(req);
+      if (r && r.ok && rightType(req, r)) e.waitUntil(keep(req, r));
       return r;
-    })));
+    })());
   }
 });
 '''.replace('__V__', stamp)
 put(dep+'/sw.js', sw)
 
 # clean old asset folders
-for root in [outdir+'/a']:
+for root in ['/downloads/a', dep+'/a']:
     if os.path.isdir(root):
         for d in os.listdir(root):
             if d != stamp: shutil.rmtree(os.path.join(root,d), ignore_errors=True)

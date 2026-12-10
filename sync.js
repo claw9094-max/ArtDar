@@ -33,7 +33,12 @@ const ApiRead = {
     let last = '';
     for (let attempt = 0; attempt < 2; attempt++){
       try {
-        const r = await fetch(path, { cache: 'no-store', headers: { accept: 'application/json' } });
+        /* a request that never settles used to leave the library screen on its skeleton for
+           ever: the screen said it was downloading work that was never coming */
+        const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        const tm = ctl ? setTimeout(() => { try { ctl.abort(); } catch(e){} }, 12000) : null;
+        const r = await fetch(path, { cache: 'no-store', headers: { accept: 'application/json' }, signal: ctl ? ctl.signal : undefined });
+        if (tm) clearTimeout(tm);
         const ct = r.headers.get('content-type') || '';
         if (ct.indexOf('application/json') >= 0){
           const j = await r.json();
@@ -53,7 +58,7 @@ const ApiRead = {
 window.ApiRead = ApiRead;
 /* asked once, in the background, before any sync round can run. A failure leaves it off,
    which is the state that behaves exactly like tonight. */
-try { ApiRead.boot().then(on => {  if (on) { try { Sync.apiPull(); } catch(e) {  } } }); } catch(e) {  }
+try { ApiRead.boot().then(on => { if (on && typeof Session !== 'undefined' && Session.signedIn() && Session.sid()) { try { if (!FirstPass || !FirstPass.running) Sync.apiPull(); } catch(e) {} } }); } catch(e) {}
 // <<< API-READ-HELPER
 // >>> API-READ-MAP
 /* Records from the server, mapped into the same document shape the Drive sync already
@@ -85,7 +90,10 @@ ApiRead.docFromRecords = function(payload){
 ApiRead.showStrip = function(){
   try {
     let el = document.getElementById('api-strip');
-    if (!Sync.apiError){ if (el) el.remove(); return; }
+    /* the strip is sticky at the top, so the page needs room for it or it covers the header */
+    const room = (on) => { try { document.body.style.paddingTop = on ? '46px' : ''; } catch(e){} };
+    if (!Sync.apiError){ if (el) el.remove(); room(false); return; }
+    room(true);
     if (!el){
       el = document.createElement('div');
       el.id = 'api-strip';
@@ -135,13 +143,36 @@ const Sync = {
      records, means there is nothing to wait for */
   pulling(){
     try{
-      if (Sync.busy || Sync.queued) return true;
+      if (Sync.pullTimedOut || Sync.settled) return false;
+      if (Sync.busy || Sync.queued) { Sync._watch(); return true; }
       if (!Sync.ready()) return false;
       if (typeof Session !== 'undefined' && !Session.signedIn()) return false;
       if ((DB.projects || []).length) return false;
       if (Sync.done) return false;
+      Sync._watch();
       return true;
     }catch(e){ return false; }
+  },
+  /* the wait has to end even when the pull never does. A request that hangs, or a round that
+     returns before it starts (no session, no Drive), used to leave the library on its skeleton
+     for ever with no button to press. Twelve seconds, then an honest failure the user can retry. */
+  _watch(){
+    if (Sync._watchTimer) return;
+    Sync._watchTimer = setTimeout(() => {
+      Sync._watchTimer = null;
+      try {
+        if (Sync.pullTimedOut) return;
+        Sync.pullTimedOut = true;
+        Sync.apiError = Sync.apiError || 'timeout';
+        try { ApiRead.showStrip(); } catch(e){}
+        try { if (typeof render === 'function') render(); } catch(e){}
+      } catch(e){}
+    }, 12000);
+  },
+  /* did the first pull of this session end badly? the library screen asks this instead of
+     showing an empty library, which would read as lost work */
+  failedPull(){
+    return !!(Sync.pullTimedOut || Sync.apiError || Sync.lastError);
   },
 
   /* ---------- records ---------- */
@@ -150,6 +181,18 @@ const Sync = {
     if (m.driveId) o.driveId = m.driveId;
     else if (m.src) o.src = m.src;            /* the only copy is still on this phone */
     if (m.poster) o.poster = m.poster;
+    /* a clip's card needs its length and its real size on every device, and its bytes may
+       live on this phone alone: without these a video came back from the server as a name */
+    if (m.dur) o.dur = m.dur;
+    if (m.bytes) o.bytes = m.bytes;
+    if (m.w) o.w = m.w;
+    if (m.h) o.h = m.h;
+    if (m.localOnly) o.localOnly = true;
+    /* his crop choice belongs to the picture, not to the phone he made it on */
+    if (m.mode) o.mode = m.mode;
+    if (m.place) o.place = m.place;
+    /* the measured verdict travels with the record, so another device does not measure it again */
+    if (m.probe) o.probe = m.probe;
     if (m.posterOnly) o.posterOnly = true;
     return o;
   },
@@ -172,7 +215,16 @@ const Sync = {
       if (old.bigThumb) o.bigThumb = true;
       if (!o.driveId && !o.src && old.src) o.src = old.src;
       if (old.driveState) o.driveState = old.driveState;
+      if (old.probe && !o.probe) o.probe = old.probe;
       if (old.driveError) o.driveError = old.driveError;
+      /* the phone's own facts about a clip, and his crop choice, are never lost in a merge */
+      if (!o.dur && old.dur) o.dur = old.dur;
+      if (!o.bytes && old.bytes) o.bytes = old.bytes;
+      if (!o.w && old.w) o.w = old.w;
+      if (!o.h && old.h) o.h = old.h;
+      if (old.localOnly) o.localOnly = true;
+      if (!o.mode && old.mode) o.mode = old.mode;
+      if (!o.place && old.place) o.place = old.place;
     }
     if (o.driveId && o.driveState === 'error' && o.driveError === 'account-changed'){ /* keep the error, it is real */ }
     return o;
@@ -206,6 +258,12 @@ const Sync = {
       tags:t.tags || '', notes:t.notes || '',
       createdAt:t.createdAt || 0, updatedAt:t.updatedAt || t.createdAt || 0
     };
+    /* the entry points at the workshop it came from. Without these three the post came back
+       from the server as a title with no content: no slide, no download, no «تم النشر». */
+    if (t.carouselId) o.carouselId = t.carouselId;
+    if (t.recipeHash) o.recipeHash = t.recipeHash;
+    if (t.frozen && t.frozen.length) o.frozen = t.frozen;
+    if (t.postedAt) o.postedAt = t.postedAt;
     if (t.prev && t.prev.length) o.prev = t.prev;
     if (t.deletedAt) o.deletedAt = t.deletedAt;
     return o;
@@ -217,6 +275,10 @@ const Sync = {
       tags:r.tags || '', notes:r.notes || '',
       createdAt:r.createdAt || 0, updatedAt:r.updatedAt || r.createdAt || 0
     };
+    if (r.carouselId) t.carouselId = r.carouselId;
+    if (r.recipeHash) t.recipeHash = r.recipeHash;
+    if (r.frozen && r.frozen.length) t.frozen = r.frozen;
+    if (r.postedAt) t.postedAt = r.postedAt;
     if (r.prev && r.prev.length) t.prev = r.prev;
     return t;
   },
@@ -226,6 +288,10 @@ const Sync = {
       line:c.line || '', createdAt:c.createdAt || 0, updatedAt:c.updatedAt || c.createdAt || 0,
       items:(c.items || []).map(m => Sync.mediaOut(m))
     };
+    /* a story is a story on every device: without these it came back as a 4:5 carousel */
+    o.format = c.format === 'story' ? 'story' : 'carousel';
+    o.band = !!c.band;
+    o.fit = !!c.fit;
     if (c.out) o.out = c.out;
     if (c.prev && c.prev.length) o.prev = c.prev;
     if (c.deletedAt) o.deletedAt = c.deletedAt;
@@ -237,6 +303,9 @@ const Sync = {
       line:r.line || '', createdAt:r.createdAt || 0, updatedAt:r.updatedAt || r.createdAt || 0,
       items:(r.items || []).map(m => Sync.mediaIn(m, prevLocal ? prevLocal.items : []))
     };
+    c.format = r.format === 'story' ? 'story' : 'carousel';
+    c.band = !!r.band;
+    c.fit = !!r.fit;
     if (r.out) c.out = r.out;
     if (r.prev && r.prev.length) c.prev = r.prev;
     return c;
@@ -315,17 +384,100 @@ const Sync = {
   _strip(r){
     const c = JSON.parse(JSON.stringify(r));
     delete c.prev;
+    /* rev is the server's own counter, added to every record the API hands back. The local
+       record never keeps it, so leaving it in made every local copy differ from its server
+       copy on every pull: each pull then walked into the merge and filed a «نسخة سابقة» of
+       a record nobody had edited. Measured: 4 of 5 versions identical to the current record. */
+    delete c.rev;
     if (c.media) c.media = c.media.map(m => { const x = Object.assign({}, m); delete x.src; delete x.poster; delete x.remote; return x; });
     return JSON.stringify(c);
   },
   same(a, b){ return Sync._strip(a) === Sync._strip(b); },
+  /* ---------- the ancestor: what both devices last agreed on ----------
+     «newer wins» was the whole reason 29 of 29 conflicts came back localWon: the device
+     bumps updatedAt for housekeeping (a thumbnail id, a server id) that is not an edit, so
+     it always looked newest. The ancestor is the record as it was after the last sync, kept
+     outside the synced document so a merge can never rewrite it. */
+  _ancKey: 'artdar-sync-anc',
+  _anc(){
+    try { const o = JSON.parse(localStorage.getItem(Sync._ancKey) || '{}'); return (o && typeof o === 'object') ? o : {}; } catch(e){ return {}; }
+  },
+  _hash(rec){
+    try {
+      const s = Sync._strip(rec);
+      let h = 2166136261;
+      for (let i = 0; i < s.length; i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return (h >>> 0).toString(36);
+    } catch(e){ return ''; }
+  },
+  _stampAncestors(doc){
+    const out = {};
+    let n = 0;
+    /* the key is the singular type mergeList works in, so the ancestor is found again */
+    const kinds = { projects:'project', posts:'post', carousels:'carousel', clients:'client' };
+    Object.keys(kinds).forEach(k => {
+      (doc[k] || []).forEach(r => {
+        if (!r || !r.id || r.deletedAt || n >= 600) return;
+        let rec = null;
+        try { rec = JSON.parse(Sync._strip(r)); } catch(e){ return; }
+        out[kinds[k] + ':' + r.id] = { h: Sync._hash(r), rec };
+        n++;
+      });
+    });
+    try { localStorage.setItem(Sync._ancKey, JSON.stringify(out)); }
+    catch(e){ try { localStorage.removeItem(Sync._ancKey); } catch(_){} }
+    return n;
+  },
+  /* a field the two sides changed differently is settled per field, not per record: the
+     newer record keeps its value and the other side's value is kept in lostFields */
+  mergeFields(l, r, base){
+    const skip = { prev:1, deletedAt:1, media:1, items:1, sections:1, custom:1, out:1 };
+    const out = {}, lost = [];
+    const keys = {};
+    [l, r, base || {}].forEach(o => Object.keys(o || {}).forEach(k => { keys[k] = 1; }));
+    Object.keys(keys).forEach(k => {
+      if (skip[k]) return;
+      const has = o => Object.prototype.hasOwnProperty.call(o, k);
+      const lv = l[k], rv = r[k], bv = base ? base[k] : undefined;
+      const j = v => JSON.stringify(v === undefined ? null : v);
+      if (j(lv) === j(rv)){ if (has(l)) out[k] = lv; else if (has(r)) out[k] = rv; return; }
+      if (base && j(lv) === j(bv)){ if (has(r)) out[k] = rv; return; }   /* only the other device changed it */
+      if (base && j(rv) === j(bv)){ if (has(l)) out[k] = lv; return; }   /* only this device changed it */
+      const rNewer = (r.updatedAt || 0) > (l.updatedAt || 0);
+      const keep = rNewer ? rv : lv, drop = rNewer ? lv : rv;
+      if (has(l) || has(r)) out[k] = keep;
+      lost.push({ field:k, value:drop });
+    });
+    return { out, lost };
+  },
   _prevEntry(rec, side){
     const c = JSON.parse(JSON.stringify(rec));
     delete c.prev;
     if (c.media) c.media = c.media.map(m => { const x = Object.assign({}, m); delete x.src; delete x.remote; return x; });
     return { at:Date.now(), device:Sync.deviceId(), side, rec:c };
   },
-  mergeList(local, remote, type, stats){
+  /* a deleted record is remembered, not listed: the tombstone still has to reach the server,
+     but a device that already held the record must not keep showing it */
+  bury(type, rec, snapshot, localOnly){
+    const key = ({ project:'projects', post:'posts', carousel:'carousels', client:'clients', media:'media' })[type];
+    if (!key || !rec || !rec.id) return;
+    DB.tombstones = DB.tombstones || {};
+    DB.tombstones[key] = DB.tombstones[key] || {};
+    DB.tombstones[key][rec.id] = rec.deletedAt || Date.now();
+    /* the record itself is kept beside the timestamp: a deleted row that keeps its name can be
+       brought back by hand, and a row that loses it cannot */
+    DB.tombstoneRecs = DB.tombstoneRecs || {};
+    if (snapshot) DB.tombstoneRecs[type + ':' + rec.id] = snapshot;
+    /* an orphan is buried on this device only: it must not be pushed up, or the server inherits
+       a document it never had */
+    if (localOnly){ DB.tombstoneLocalOnly = DB.tombstoneLocalOnly || {}; DB.tombstoneLocalOnly[type + ':' + rec.id] = 1; }
+  },
+  /* when this device last completed a pull: the line between "made offline since" and "left
+     over from an older document" */
+  _lastPullKey: 'artdar-last-pull',
+  lastPullAt(){ try { return Number(localStorage.getItem(Sync._lastPullKey) || 0) || 0; } catch(e){ return 0; } },
+  markPulled(at){ try { localStorage.setItem(Sync._lastPullKey, String(at || Date.now())); } catch(e){} },
+  mergeList(local, remote, type, stats, anc){
     const map = new Map();
     (local || []).forEach(r => map.set(r.id, { l:r }));
     (remote || []).forEach(r => { const e = map.get(r.id) || {}; e.r = r; map.set(r.id, e); });
@@ -336,24 +488,39 @@ const Sync = {
       if (!l && r){
         /* a record that arrives already deleted is not new work from another device: carry
            the tombstone without counting it as something that came from Drive */
-        if (r.deletedAt){ out.push(r); stats.alreadyDeleted = (stats.alreadyDeleted || 0) + 1; return; }
+        if (r.deletedAt){ Sync.bury(type, r); stats.alreadyDeleted = (stats.alreadyDeleted || 0) + 1; return; }
         out.push(r); stats.fromRemote++; stats.newIds.push({ type, id }); return;
       }
       if (l.deletedAt || r.deletedAt){
         const lt = l.deletedAt || 0, rt = r.deletedAt || 0;
         /* both sides already carry the tombstone: the deletion was applied on an earlier
            sync, so counting it again would report a deletion that did not happen now */
-        if (lt && rt){ out.push(lt >= rt ? l : r); stats.alreadyDeleted = (stats.alreadyDeleted || 0) + 1; return; }
+        if (lt && rt){ Sync.bury(type, lt >= rt ? l : r); stats.alreadyDeleted = (stats.alreadyDeleted || 0) + 1; return; }
         /* one side deleted it: the deletion wins unless the other side edited it later */
         const del = lt ? l : r, live = lt ? r : l;
         if ((live.updatedAt || 0) > (del.deletedAt || 0)){ out.push(live); stats.restored++; return; }
-        out.push(del); stats.removed++; return;
+        Sync.bury(type, del); stats.removed++; return;
       }
       if (Sync.same(l, r)){ out.push((l.updatedAt || 0) >= (r.updatedAt || 0) ? l : r); return; }
       const ln = l.updatedAt || 0, rn = r.updatedAt || 0;
+      const ancKey = type + ':' + id;
+      const ancRec = (anc && anc[ancKey]) || null;
+      const base = ancRec ? ancRec.rec : null;
+      const lChanged = ancRec ? (Sync._hash(l) !== ancRec.h) : true;
+      const rChanged = ancRec ? (Sync._hash(r) !== ancRec.h) : true;
       let win, lose;
-      if (rn > ln){ win = r; lose = l; stats.remoteWon++; }
+      if (!lChanged && rChanged){ win = r; lose = l; stats.remoteWon++; }
+      else if (lChanged && !rChanged){ win = l; lose = r; stats.localWon++; }
+      else if (rn > ln){ win = r; lose = l; stats.remoteWon++; }
       else { win = l; lose = r; stats.localWon++; }
+      if (base && lChanged && rChanged){
+        /* both devices really edited this record: settle it field by field so an edit to a
+           field the other side left alone is never thrown away by the whole-record winner */
+        const fm = Sync.mergeFields(l, r, base);
+        win = Object.assign({}, win, fm.out);
+        if (fm.lost.length) win.lostFields = fm.lost.slice(0, 20);
+        stats.mergedFields = (stats.mergedFields || 0) + fm.out ? Object.keys(fm.out).length : 0;
+      }
       /* the newer record wins the fields, but the files both sides have are kept: a media
          record that only the losing side carries must not vanish from the merged document,
          or the other device would never see it again */
@@ -362,14 +529,19 @@ const Sync = {
         const extra = lose.media.filter(m => m && m.id && !have.has(m.id));
         if (extra.length) win = Object.assign({}, win, { media: win.media.concat(extra) });
       }
-      const prev = (win.prev || []).slice();
-      const entry = Sync._prevEntry(lose, win === r ? 'local' : 'remote');
-      if (!prev.some(x => x && x.rec && Sync._strip(x.rec) === Sync._strip(entry.rec))){
-        prev.unshift(entry);
+      /* a version is kept only for a real conflict: both sides changed the same record.
+         A change on one side is a merge, not a conflict, and filing a copy of it is what
+         filled his project with «نسخ سابقة» he never made. */
+      if (lChanged && rChanged){
+        const prev = (win.prev || []).slice();
+        const entry = Sync._prevEntry(lose, win === r ? 'local' : 'remote');
+        if (!prev.some(x => x && x.rec && Sync._strip(x.rec) === Sync._strip(entry.rec))){
+          prev.unshift(entry);
+        }
+        win.prev = prev.slice(0, SYNC_PREV_MAX);
+        stats.conflicts++;
+        stats.conflictIds.push({ type, id, winner: win === l ? 'local' : 'remote' });
       }
-      win.prev = prev.slice(0, SYNC_PREV_MAX);
-      stats.conflicts++;
-      stats.conflictIds.push({ type, id, winner: win === l ? 'local' : 'remote' });
       out.push(win);
     });
     return out;
@@ -377,22 +549,28 @@ const Sync = {
   /* merge what is on this device with the document read from Drive; returns the merged doc + stats */
   mergeWith(remoteDoc){
     const local = Sync.collect();
+    const anc = Sync._anc();
     const stats = { keptLocal:0, fromRemote:0, localWon:0, remoteWon:0, conflicts:0, removed:0, restored:0, newIds:[], conflictIds:[] };
     const doc = {
       schema:SYNC_SCHEMA, app:'artdar-robot', device:Sync.deviceId(), savedAt:Date.now(),
       settings:{ frameLine:(DB.settings && DB.settings.frameLine) || '', updatedAt:(DB.settings && DB.settings.frameLineAt) || 0 },
-      projects:Sync.mergeList(local.projects, (remoteDoc && remoteDoc.projects) || [], 'project', stats),
-      posts:Sync.mergeList(local.posts, (remoteDoc && remoteDoc.posts) || [], 'post', stats),
-      carousels:Sync.mergeList(local.carousels, (remoteDoc && remoteDoc.carousels) || [], 'carousel', stats),
-      clients:Sync.mergeList(local.clients, (remoteDoc && remoteDoc.clients) || [], 'client', stats)
+      projects:Sync.mergeList(local.projects, (remoteDoc && remoteDoc.projects) || [], 'project', stats, anc),
+      posts:Sync.mergeList(local.posts, (remoteDoc && remoteDoc.posts) || [], 'post', stats, anc),
+      carousels:Sync.mergeList(local.carousels, (remoteDoc && remoteDoc.carousels) || [], 'carousel', stats, anc),
+      clients:Sync.mergeList(local.clients, (remoteDoc && remoteDoc.clients) || [], 'client', stats, anc)
     };
     const rs = (remoteDoc && remoteDoc.settings) || {};
     if ((rs.updatedAt || 0) > (doc.settings.updatedAt || 0)) doc.settings = { frameLine:rs.frameLine || '', updatedAt:rs.updatedAt || 0 };
     stats.changed = stats.fromRemote + stats.removed + stats.restored + stats.conflicts + stats.remoteWon;
+    /* what both sides now hold becomes the ancestor for the next sync */
+    try { Sync._stampAncestors(doc); } catch(e){}
     return { doc, stats };
   },
   /* write the merged document back into the local database, keeping device-only bits */
   apply(doc){
+    /* a bulk delete is mid-flight: the server has not been told yet, so applying its document
+       now would put back the records this device is in the middle of removing */
+    if (window._wipeInFlight) return;
     const tm = Sync.tombs();
     const demoProjects = (DB.projects || []).filter(p => Sync.isDemo(p));
     const demoPosts = (DB.posts || []).filter(t => Sync.isDemo(t));
@@ -404,7 +582,7 @@ const Sync = {
     const prevProjects = new Map((DB.projects || []).map(p => [p.id, p]));
     const keep = [];
     (doc.projects || []).forEach(r => {
-      if (r.deletedAt){ tm.projects[r.id] = r.deletedAt; return; }
+      if (r.deletedAt){ tm.projects[r.id] = r.deletedAt; DB.tombstoneRecs = DB.tombstoneRecs || {}; DB.tombstoneRecs['project:' + r.id] = r; return; }
       /* demo records from an older build never enter a real library */
       if ((r.sample || r.seed) && (r.updatedAt || 0) <= (r.createdAt || 0) + 2000) return;
       delete tm.projects[r.id];
@@ -422,7 +600,7 @@ const Sync = {
     const prevPosts = new Map((DB.posts || []).map(t => [t.id, t]));
     const keepT = [];
     (doc.posts || []).forEach(r => {
-      if (r.deletedAt){ tm.posts[r.id] = r.deletedAt; return; }
+      if (r.deletedAt){ tm.posts[r.id] = r.deletedAt; DB.tombstoneRecs = DB.tombstoneRecs || {}; DB.tombstoneRecs['post:' + r.id] = r; return; }
       if (r.sample && (r.updatedAt || 0) <= (r.createdAt || 0) + 2000) return;
       delete tm.posts[r.id];
       const t = Sync.postIn(r), old = prevPosts.get(r.id);
@@ -657,6 +835,7 @@ const Sync = {
     }
   },
   async run(){
+    try {
     /* the API read comes first: it needs the server session, not a Drive connection, and it
        must not be blocked by the client's own gate or by this device having no Drive */
     if (ApiRead.on && await Sync.apiPull()) return { ok:true, source:'api' };
@@ -675,6 +854,19 @@ const Sync = {
     Sync._running = Sync._round();
     try { return await Sync._running; }
     finally { Sync._running = null; }
+    } finally {
+      /* every attempt ends the wait, including the ones that return before a round starts
+         (no session, no Drive). Before this, those paths left pulling() true for ever and the
+         library stayed on its skeleton with nothing to press. */
+      Sync.settled = (Sync.settled || 0) + 1;
+      if (Sync._watchTimer){ clearTimeout(Sync._watchTimer); Sync._watchTimer = null; }
+      /* repaint the library, never a screen someone is in the middle of: a re-render during a
+         studio build threw its slides away */
+      try {
+        const h = String(location.hash || '');
+        if (h === '' || h === '#/' || h.indexOf('/settings') === 0) { if (typeof render === 'function') render(); }
+      } catch(e){}
+    }
   },
   async _round(){
     const st = Sync.state();
@@ -799,10 +991,12 @@ const Sync = {
         <span class="grow"><b class="ell">${esc(title)}</b><small>${esc(label)}${sub ? ' · ' + esc(sub) : ''}</small></span>
         <button class="btn sm tonal" onclick="A.restorePrev('${type}','${id}',${i})">رجّعها</button></div>`;
     }).join('');
+    const n = (rec.prev || []).length;
     return `<div class="sheethead"><div><h3>نسخ سابقة</h3>
-        <p class="hint" style="margin-top:6px">كل مرة حد يعدّل نفس الحاجة من جهاز تاني، النسخة القديمة بتتحفظ هنا.</p></div>
+        <p class="hint" style="margin-top:6px">لما نفس الحاجة تتعدل من جهازين قبل ما يتزامنوا، النسخة اللي خسرت بتتحفظ هنا. دي بيانات المشروع بس — الاسم والملاحظات — مش صور، ومش واخدة مساحة من الدرايف.</p></div>
       <button class="iconbtn plain" onclick="A.closeSheet()">${icon('close',20)}</button></div>
-      <div class="list">${rows || '<div class="lrow"><span class="grow">مفيش نسخ سابقة</span></div>'}</div>`;
+      <div class="list">${rows || '<div class="lrow"><span class="grow">مفيش نسخ سابقة</span></div>'}</div>
+      ${n ? `<button class="btn ghost block" style="margin-top:12px;color:var(--danger);border-color:var(--dangerline)" onclick="A.clearPrev('${type}','${id}')">${icon('trash',17)} امسح النسخ السابقة (${n})</button>` : ''}`;
   },
   summaryHTML(){
     const st = Sync.state();
@@ -882,6 +1076,34 @@ Object.assign(A, {
   },
   syncInfo(){ openSheet(Sync.summaryHTML()); },
   prevSheet(type, id){ openSheet(Sync.prevSheetHTML(type, id)); },
+  /* how many old versions are being kept across the whole account, and the one deliberate
+     way to let them go. Nothing here deletes a picture, a file or a current record. */
+  prevCount(){
+    return [...(DB.projects || []), ...(DB.posts || []), ...(DB.carousels || [])]
+      .reduce((n, r) => n + ((r && r.prev) ? r.prev.length : 0), 0);
+  },
+  clearPrev(type, id){
+    const rec = Sync.findAny(type, id); if (!rec) return;
+    const n = (rec.prev || []).length; if (!n) return;
+    confirmSheet('مسح النسخ السابقة', 'هيتشال ' + n + ' نسخة سابقة محفوظة. النسخة الحالية مش هتتأثر، ومفيش صور أو ملفات هتتمسح.', 'امسح ' + n, () => {
+      rec.prev = []; rec.updatedAt = Date.now();
+      save(); A.closeSheet(); render();
+      try { ApiWrite.push().catch(() => {}); } catch(e){}
+      toast('اتمسح ' + n + ' نسخة سابقة');
+    });
+  },
+  clearAllPrev(){
+    const n = Sync.prevCount();
+    if (!n){ toast('مفيش نسخ سابقة محفوظة'); return; }
+    confirmSheet('مسح كل النسخ السابقة', 'هيتشال ' + n + ' نسخة سابقة محفوظة في كل المشاريع والبوستات. النسخ الحالية مش هتتأثر، ومفيش صور أو ملفات هتتمسح.', 'امسح ' + n, () => {
+      [...(DB.projects || []), ...(DB.posts || []), ...(DB.carousels || [])].forEach(r => {
+        if (r && r.prev && r.prev.length){ r.prev = []; r.updatedAt = Date.now(); }
+      });
+      save(); A.closeSheet(); render();
+      try { ApiWrite.push().catch(() => {}); } catch(e){}
+      toast('اتمسح ' + n + ' نسخة سابقة');
+    });
+  },
   restorePrev(type, id, i){
     const rec = Sync.findAny(type, id);
     if (!rec || !rec.prev || !rec.prev[i]) return;
@@ -910,6 +1132,7 @@ Object.assign(A, {
    the app anywhere else and it was not. This sends what changed after every save. */
 window.ApiWrite = {
   on: false, pending: false, timer: null, lastError: '', lastOk: 0,
+  _sent: new Map(),
   boot(readOn){ this.on = !!readOn; },
   changesFromDb(){
     const rev = Math.floor(Date.now() / 1000);
@@ -921,8 +1144,29 @@ window.ApiWrite = {
       const key = kind + ':' + id;
       if (seen.has(key)) return;
       seen.add(key);
-      out.push({ kind, id, rev, deletedAt: rec.deletedAt || 0, data: rec });
+      const fp = JSON.stringify(rec);
+      if (this._sent.get(key) === fp) return;
+      out.push({ kind, id, rev, deletedAt: rec.deletedAt || 0, data: rec, _fp: fp });
     };
+    /* A deleted project is not in DB.projects any more, so it never reached the server and a
+       fresh device pulled it straight back: the wipe looked like it worked and did nothing.
+       Tombstones go up as deleted records, which is what the server applies. */
+    const tmb = DB.tombstones || {};
+    const local = DB.tombstoneLocalOnly || {};
+    const recs = DB.tombstoneRecs || {};
+    const tomb = (kind, key, id) => {
+      if (local[kind + ':' + id]) return;                    /* orphan: this device only */
+      const snap = recs[kind + ':' + id] || {};
+      add(kind, Object.assign({}, snap, { id, deletedAt: tmb[key][id], updatedAt: tmb[key][id] }));
+    };
+    Object.keys(tmb.projects || {}).forEach(id => tomb('project', 'projects', id));
+    Object.keys(tmb.posts || {}).forEach(id => tomb('post', 'posts', id));
+    /* every kind the client can tombstone has to reach the server: a carousel, a client file
+       or the settings record with no tombstone map came back on the next pull */
+    Object.keys(tmb.carousels || {}).forEach(id => tomb('carousel', 'carousels', id));
+    Object.keys(tmb.clients || {}).forEach(id => tomb('client', 'clients', id));
+    Object.keys(tmb.settings || {}).forEach(id => tomb('setting', 'settings', id));
+    Object.keys(tmb.media || {}).forEach(id => tomb('media', 'media', id));
     (DB.projects || []).forEach(p => {
       add('project', p);
       (p.media || []).forEach(m => add('media', m));
@@ -936,13 +1180,20 @@ window.ApiWrite = {
   /* one push per quiet moment, never one per keystroke */
   soon(){
     if (!(ApiRead && ApiRead.on)) return;
+    if (typeof Session !== 'undefined' && (!Session.signedIn() || !Session.sid())) return;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => { this.timer = null; this.push().catch(() => {}); }, 900);
   },
   async push(){
     if (!(ApiRead && ApiRead.on) || this.pending) return { skipped: true };
-    const changes = this.changesFromDb();
-    if (!changes.length) return { skipped: true };
+    if (typeof Session !== 'undefined' && (!Session.signedIn() || !Session.sid())) return { skipped: true };
+    /* the fingerprints belong to one signed-in identity: a different session on this device
+       must push everything again, or its records never reach the server */
+    const sidNow = (typeof Session !== 'undefined' && Session.sid) ? String(Session.sid() || '') : '';
+    if (this._sentSid !== sidNow){ this._sent.clear(); this._sentSid = sidNow; }
+    const rawChanges = this.changesFromDb();
+    if (!rawChanges.length) return { skipped: true };
+    const changes = rawChanges.map(({ _fp, ...rest }) => rest);
     this.pending = true;
     try {
       const r = await fetch('/api/data', {
@@ -952,6 +1203,7 @@ window.ApiWrite = {
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ('http' + r.status));
+      for (const c of rawChanges) this._sent.set(c.kind + ':' + c.id, c._fp);
       this.lastError = '';
       this.lastOk = Date.now();
       this.lastResult = { applied: j.applied || 0, conflicts: j.conflicts || 0, rejected: j.rejected || 0 };

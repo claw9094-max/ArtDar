@@ -24,6 +24,9 @@ const T_STATUS = [
   { id:'shooting',  label:'بيتصور', cls:'shooting',  hint:'بتجمع الصور أو بتصور' },
   { id:'ready',     label:'جاهز',   cls:'ready',     hint:'الكابشن والصور جاهزين' },
   { id:'published', label:'اتنشر',  cls:'published', hint:'نزل على الصفحة' },
+  /* «مجدول» was already written into records by older builds and by other devices, and the
+     board only knew four stages: those posts landed in no column and no count */
+  { id:'scheduled', label:'مجدول',  cls:'scheduled', hint:'محدد له ميعاد ومستني النشر' },
 ];
 const FORMATS = [
   { id:'reel',     label:'ريل',     icon:'video' },
@@ -32,7 +35,7 @@ const FORMATS = [
   { id:'story',    label:'ستوري',   icon:'camera' },
 ];
 const M_KINDS = [
-  { id:'plan',   label:'لوحات تنفيذية', icon:'plan', hint:'مقاسات ورسومات' },
+  { id:'plan',   label:'لوحات تنفيذية', short:'لوحات', icon:'plan', hint:'مقاسات ورسومات' },
   { id:'render', label:'رندر',      icon:'image',  hint:'تصميم ثلاثي الأبعاد' },
   { id:'site',   label:'صور الموقع', icon:'camera', hint:'تنفيذ وتشطيبات' },
   { id:'video',  label:'فيديو',     icon:'video',  hint:'فيديوهات الموقع' },
@@ -76,6 +79,29 @@ const $  = (sel, root=document) => root.querySelector(sel);
 const $$ = (sel, root=document) => Array.from(root.querySelectorAll(sel));
 const pStatus = id => P_STATUS.find(s => s.id === id) || P_STATUS[0];
 const tStatus = id => T_STATUS.find(s => s.id === id) || T_STATUS[0];
+/* Every post has to land in exactly one column. The columns are the five stages plus any
+   stage a record already carries from an older build or another device, so a post can never
+   sit in no column while the header claims a different total. */
+const STAGE_LABEL = { scheduled:'مجدول', writing:'بيتكتب', draft:'مسودة', review:'مراجعة', done:'خلص' };
+function boardColumns(){
+  const cols = T_STATUS.slice();
+  const known = new Set(cols.map(c => c.id));
+  const extra = [];
+  (DB.posts || []).forEach(p => {
+    const s = String(p.status || '');
+    if (!s) return;
+    if (known.has(s) || extra.some(c => c.id === s)) return;
+    extra.push({ id:s, label:STAGE_LABEL[s] || s, cls:'idea', hint:'مرحلة موجودة في بوست قديم' });
+  });
+  if ((DB.posts || []).some(p => !p.status)) extra.push({ id:'', label:'من غير مرحلة', cls:'idea', hint:'بوست مالوش مرحلة' });
+  return cols.concat(extra);
+}
+function postsIn(colId){ return (DB.posts || []).filter(p => String(p.status || '') === colId); }
+function sameDay(a, b){
+  if (!a || !b) return false;
+  const x = parseISO(String(a).slice(0, 10)), y = parseISO(String(b).slice(0, 10));
+  return !!(x && y && x.getTime() === y.getTime());
+}
 const fmtOf  = id => FORMATS.find(f => f.id === id) || FORMATS[0];
 const mKind  = id => M_KINDS.find(f => f.id === id) || M_KINDS[0];
 
@@ -238,6 +264,37 @@ try {
 } catch(e){}
 
 /* ---------- helpers ---------- */
+/* A record from the Drive era carries a Google thumbnail link and a data-URL copy. That link
+   is not a copy this page holds, so it was fetched again on every paint: it is what made the
+   project covers go blank and reload on the way back from a project. The page store is asked
+   first now, and a legacy link is only the last resort. */
+function localPic(x){
+  if (!x) return '';
+  if (x.poster) return x.poster;
+  const s = x.src || '';
+  if (s && s.indexOf('data:') === 0 && isImage(x)) return imgSrc(s);
+  return '';
+}
+function legacyPic(x){
+  if (!x) return '';
+  if (x.thumbLink) return x.thumbLink;
+  const s = x.src || '';
+  return (s && s.indexOf('data:') !== 0 && isImage(x)) ? imgSrc(s) : '';
+}
+/* the one question every tile asks: what do I draw right now?
+   A copy on this device first, then the picture this page holds or is fetching from the
+   Worker. While that Worker copy is on its way, and for good if the Worker has nothing for
+   this record, the Drive-era link is what the tile paints: a cover is never an empty frame.
+   Once the Worker copy lands it is held in the page store, so a repaint after that costs no
+   request at all and never touches Google again. */
+function picFor(x){
+  if (!x) return '';
+  const local = thumbOf(x) || localPic(x);
+  if (local) return local;
+  const held = memSrc(x, false);      /* a miss starts the one request for it */
+  if (held) return held;
+  return legacyPic(x);
+}
 function findProject(id){ return DB.projects.find(p => p.id === id); }
 function findPost(id){ return DB.posts.find(p => p.id === id); }
 /* a record whose file lives on the server is served by the Worker at /api/media/<id>.
@@ -245,14 +302,23 @@ function findPost(id){ return DB.posts.find(p => p.id === id); }
    answered nothing and the picture stayed an empty frame on every old project. */
 function serverMediaSrc(m){
   try {
-    const id = m && m.driveId;
-    if (!id || typeof id !== 'string') return '';
-    if (typeof isServerMediaId === 'function' && isServerMediaId(id)) return '/api/media/' + encodeURIComponent(id);
-    /* an old Google file id: the Worker streams it from the owner's Drive, so it paints the
-       same way a record of ours does, on any device, with no browser Google token */
-    if (/^[A-Za-z0-9_-]{10,200}$/.test(id)) return '/api/media/' + encodeURIComponent(id);
+    if (!m) return '';
+    /* ONE id per image: the record id (m.id). The D1 row, the KV thumb key, the request URL
+       and the device cache key are all that same id. The serverId/driveId preferences and
+       the fallbacks they needed are gone on purpose: three ids for one image is what moved
+       the failure around for a whole night. */
+    const pick = (typeof m.id === 'string' && m.id) || '';
+    if (!pick) return '';
+    if (typeof isServerMediaId === 'function' && isServerMediaId(pick)) return '/api/media/' + encodeURIComponent(pick);
+    /* a Google file id: the Worker streams it from the owner's Drive, so it paints the same
+       way a record of ours does, on any device, with no browser Google token */
+    if (/^[A-Za-z0-9_-]{10,200}$/.test(pick)) return '/api/media/' + encodeURIComponent(pick);
   } catch(e){}
   return '';
+}
+function serverMediaThumbSrc(m){
+  const u = serverMediaSrc(m);
+  return u ? (u + '?thumb=1') : '';
 }
 /* the project page draws its cover the full width of the phone, so it asks for the 1080
    copy; the small one stays as the immediate paint while the big one is read */
@@ -263,7 +329,7 @@ function repaintCovers(key){
   try { render(); } catch(e){}
 }
 function coverBigSrc(p){
-  const usable = x => x && ((x.poster) || (isImage(x) && (x.src || x.thumb || x.thumbId || x.thumbLink)));
+  const usable = x => x && ((x.poster) || (isImage(x) && (x.src || x.thumb || x.thumbId || x.thumbLink || x.driveId)));
   const m = p.media.find(x => x.id === p.cover) || p.media.find(usable);
   if (!m) return { src:'', bigId:'' };
   const tid = m.thumbId || '';
@@ -274,7 +340,7 @@ function coverBigSrc(p){
   if (tid && !_thumbUrls.has(tid)){ try { loadThumbById(tid).then(() => repaintCovers('s:' + tid)); } catch(e){} }
   if (tid && !m.bigThumb){ try { setTimeout(() => { ensureBigThumb(m).then(ok => { if (ok) repaintCovers('e:' + tid); }); }, 60); } catch(e){} }
   if (bigKey && m.bigThumb && !_thumbUrls.has(bigKey)){ try { loadBigThumb(tid).then(() => repaintCovers('l:' + tid)); } catch(e){} }
-  const small = thumbOf(m) || m.poster || m.thumbLink || serverMediaSrc(m) || (isImage(m) ? (m.src || '') : '');
+  const small = picFor(m);
   const big = (bigKey && _thumbUrls.get(bigKey)) || small;
   const bigId = (tid && m.bigThumb) ? tid : '';
   return { src: big, bigId };
@@ -282,8 +348,8 @@ function coverBigSrc(p){
 function coverSrc(p){
   /* a photo may now live in the originals store with only a thumbnail in the database,
      so a cover counts as usable when it has any of the three */
-  const usable = x => x && ((x.poster) || (isImage(x) && (x.src || x.thumb || x.thumbId || x.thumbLink)));
-  const pick = x => thumbOf(x) || x.poster || x.thumbLink || x.src || serverMediaSrc(x) || '';
+  const usable = x => x && ((x.poster) || (isImage(x) && (x.src || x.thumb || x.thumbId || x.thumbLink || x.driveId)));
+  const pick = x => picFor(x);
   const m = p.media.find(x => x.id === p.cover);
   if (usable(m)) return pick(m);
   const first = p.media.find(usable);
@@ -325,7 +391,7 @@ function resetPicker(inp){
 function projectPosts(id){ return DB.posts.filter(t => t.projectId === id); }
 function sortedPosts(){ return DB.posts.slice().sort((a,b) => (a.date+a.time).localeCompare(b.date+b.time)); }
 function upcomingPosts(n){ const t = todayISO(); return sortedPosts().filter(p => p.status !== 'published' && p.date >= t).slice(0, n); }
-function statusColor(id){ return id==='published' ? '#46765a' : id==='ready' ? '#aab96b' : id==='shooting' ? '#6a5e8f' : '#8b8d81'; }
+function statusColor(id){ return id==='published' ? '#46765a' : id==='scheduled' ? '#3f6f8f' : id==='ready' ? '#aab96b' : id==='shooting' ? '#6a5e8f' : '#8b8d81'; }
 
 /* ---------- chrome ---------- */
 function brandHead(){
@@ -347,19 +413,22 @@ function navTab(){
   return (path.startsWith('/clients') || path.startsWith('/client/')) ? 'clients'
     : path.startsWith('/studio') ? 'studio'
     : (path.startsWith('/plan') || path.startsWith('/board') || path.startsWith('/post/')) ? 'plan'
-    : path.startsWith('/settings') ? 'settings' : 'projects';
+    : (path.startsWith('/settings') || path.startsWith('/account')) ? 'settings' : 'projects';
 }
 function nav(){
   const tab = navTab();
   const five = (typeof Clients !== 'undefined');
   const t = (id, href, ic, label) =>
     `<a class="tab ${tab===id?'on':''}" data-tab="${id}" href="${href}"${tab===id?' aria-current="page"':''}>${icon(ic,19)}<span>${label}</span></a>`;
+  /* his 03:22 note: four working tabs keep their space and their labels, and Settings is not a
+     fifth equal tab but a small round gear set apart at the end. */
+  const gear = `<a class="tab gear ${tab==='settings'?'on':''}" data-tab="settings" href="#/settings" aria-label="الإعدادات" title="الإعدادات"${tab==='settings'?' aria-current="page"':''}>${icon('settings',18)}</a>`;
   return `<nav class="nav${five?' five':''}"><div class="navin">
     ${t('projects','#/','folder','المشاريع')}
     ${t('studio','#/studio','layers','الورشة')}
     ${t('plan','#/plan','calendar','الجدول')}
     ${(typeof Clients !== 'undefined') ? t('clients','#/clients','pin','ملف العملاء') : ''}
-    ${t('settings','#/settings','settings','الإعدادات')}
+    ${gear}
   </div></nav>`;
 }
 /* The tab bar lives on <body>, outside #view, and is built once. A route change puts a
@@ -390,6 +459,22 @@ function navHost(){
       host.addEventListener('pointerleave', off);
       setTimeout(off, 1200);
     }, {passive:true});
+    /* pressing the tab you are already on must not navigate. A same-URL anchor still
+       makes a history entry, the back guard reads that entry as a back press, and it
+       walks him to the projects list: studio → studio → projects. So the press is
+       swallowed here and only scrolls the screen he is on back to the top. */
+    host.addEventListener('click', e => {
+      const t = e.target && e.target.closest ? e.target.closest('.tab') : null;
+      if (!t) return;
+      const href = t.getAttribute('href') || '';
+      const cur = location.hash || '';
+      const home = (h) => (h === '' || h === '#' || h === '#/');
+      const same = href === cur || (home(href) && home(cur));
+      if (!same) return;
+      e.preventDefault();
+      const v = document.getElementById('view');
+      if (v){ try { v.scrollTo({ top: 0, behavior: 'smooth' }); } catch(x){ v.scrollTop = 0; } }
+    }, false);
   }
   return host;
 }
@@ -402,19 +487,30 @@ function navPaint(){
     if (a.classList.contains('on') !== on) a.classList.toggle('on', on);
     if (on) a.setAttribute('aria-current','page'); else a.removeAttribute('aria-current');
   }
+  /* the screen is painted: now, and only now, start warming the full-size project images */
+  /* the idle warm-up of full-size files belongs on the screens that show them: running it
+     from the list fired eleven full-file requests for one scroll on a phone data plan */
+  try { if (routeOf().indexOf('/project/') === 0) warmProjectImages(); } catch(e){}
   return host;
 }
 
 /* ---------- views ---------- */
-function backupLastAt(){ return (DB.settings && DB.settings.lastBackupAt) || 0; }
+function backupLastAt(){
+  /* a sync replaces DB.settings with the document's copy, which wiped this and made the
+     settings row say «لسه ماعملتش نسخة» right after a backup. The stamp also lives outside
+     the document, so a merge can never take it back. */
+  try { const v = localStorage.getItem('artdar-backup-at'); if (v) return +v || 0; } catch(e){}
+  return (DB.settings && DB.settings.lastBackupAt) || 0;
+}
+function backupDone(){ try { if (localStorage.getItem('artdar-backup-done') === '1') return true; } catch(e){} return !!(DB.settings && DB.settings.backupPromptDone); }
 function backupDueNow(){
   const st = DB.settings || {};
   if (st.backupSnoozeUntil && Date.now() < st.backupSnoozeUntil) return false;
   const real = (DB.projects || []).filter(p => !p.sample).length;
-  const last = st.lastBackupAt || 0;
+  const last = backupLastAt();
   // A backup older than a month is worth one more nudge, even after the card was used once.
   if (last && (Date.now() - last) >= 30 * 86400000) return true;
-  if (st.backupPromptDone) return false;
+  if (backupDone()) return false;
   if (real >= 3) return true;
   if (last && (Date.now() - last) >= 7 * 86400000) return true;
   return false;
@@ -445,6 +541,32 @@ function driveNoticeHTML(what){
   }catch(e){ return ''; }
 }
 
+/* one line, not two floating cards. The drive state and the backup nudge both sat on top of
+   the list, said the same thing twice and pushed the projects down on every visit. One line,
+   one action, and a way to put it away. */
+function topLineHTML(){
+  try{
+    const linked = (typeof Drive !== 'undefined' && Drive.connected());
+    const hasMedia = (DB.projects || []).some(p => (p.media || []).length);
+    if (!linked && hasMedia){
+      return `<div class="linebar" id="topline">
+        <span class="grow">الصور مش ظاهرة — الجهاز ده مش موصول بدرايف حسابك.</span>
+        <button class="link" onclick="A.driveConnect()">وصّل</button>
+      </div>`;
+    }
+    if (backupDueNow()){
+      const last = backupLastAt();
+      const when = last ? 'آخر نسخة من بياناتك: ' + new Date(last).toLocaleDateString('ar-EG', { day:'numeric', month:'long' })
+        : 'لسه ماعملتش نسخة من بياناتك';
+      return `<div class="linebar" id="topline">
+        <span class="grow">${esc(when)}</span>
+        <button class="link" onclick="A.exportBackup(true)">نزّل نسخة</button>
+        <button class="iconbtn plain mini" aria-label="مش دلوقتي" title="مش دلوقتي" onclick="A.snoozeBackup()">${icon('close',15)}</button>
+      </div>`;
+    }
+  }catch(e){}
+  return '';
+}
 function backupCardHTML(){
   if (!backupDueNow()) return '';
   /* the drive notice above already carries the sign-in and the backup offer in this state;
@@ -504,6 +626,19 @@ function pullingCardHTML(){
   </div>`;
 }
 
+/* the pull ended badly and there is no library to show: say so and give him a button.
+   An endless skeleton was a screen that claimed progress that was not happening. */
+function pullFailCardHTML(){
+  const why = (typeof Sync !== 'undefined' && Sync.pullTimedOut)
+    ? 'السيرفر مردش في الوقت'
+    : 'حصلت مشكلة في النزول';
+  return `<div class="card cardpad" style="margin-top:14px" id="pullfail">
+    <b style="font-size:16px">معرفناش ننزّل شغلك</b>
+    <p class="hint" style="margin-top:8px">${why}. اللي على التليفون ده زي ما هو، ومفيش حاجة اتشالت.</p>
+    <button class="btn primary block" style="margin-top:14px" onclick="A.syncRetry()">${icon('reset',17)} حاول تاني</button>
+  </div>`;
+}
+
 function viewProjects(){
   const n = DB.projects.length;
   const media = DB.projects.reduce((a,p) => a + p.media.length, 0);
@@ -512,19 +647,17 @@ function viewProjects(){
      session this is what is on this device, and saying so beats a smaller number that
      reads as loss. */
   const linked = (typeof Drive !== 'undefined' && Drive.connected());
-  const sub = pulling ? 'بينزّل شغلك من درايف…'
-    : linked ? `${n} مشروع · ${media} مرفق محفوظ`
-    : `${n} مشروع · ${media} مرفق على الجهاز ده`;
+  const sub = pulling ? 'بينزّل شغلك من درايف…' : projectStatsText();
   return `${brandHead()}
   <div class="pad">
     <div class="section" style="margin-top:18px">
       <div class="sechead">
         <div><h2 class="h2">المشاريع</h2>
-          <p class="sub">${sub}</p></div>
-        <button class="btn sm primary" onclick="A.newProject()">${icon('plus',16)} جديد</button>
+          <p class="sub" id="plistats">${sub}</p></div>
+        <button class="iconbtn" aria-label="مشروع جديد" title="مشروع جديد" onclick="A.newProject()">${icon('plus',19)}</button>
       </div>
-      ${n === 0 ? (pulling ? pullingCardHTML() : startCardHTML()) : `
-      ${driveNoticeHTML()}
+      ${n === 0 ? (pulling ? pullingCardHTML() : ((typeof Sync !== 'undefined' && Sync.failedPull && Sync.failedPull()) ? pullFailCardHTML() : startCardHTML())) : `
+      ${topLineHTML()}
       ${(!linked && n) ? `<p class="hint" style="margin:8px 2px 0">الأرقام دي اللي على الجهاز ده. شغلك كله على درايف حسابك، وسجّل دخول عشان يظهر هنا.</p>` : ''}
       <div style="position:relative;margin-top:2px">
         <span style="position:absolute;inset-inline-start:15px;top:15px;color:var(--ink3)">${icon('search',19)}</span>
@@ -532,15 +665,36 @@ function viewProjects(){
       </div>
       <div class="chips" style="margin-top:12px">
         <button class="chip ${pFilter==='all'?'on':''}" onclick="A.filterProjects('all')">الكل ${DB.projects.length}</button>
-        ${P_STATUS.map(s => `<button class="chip ${pFilter===s.id?'on':''}" onclick="A.filterProjects('${s.id}')">${esc(s.label)} ${DB.projects.filter(p=>pStatus(p.status).id===s.id).length}</button>`).join('')}
+        ${P_STATUS.map(s => { const c = DB.projects.filter(p=>pStatus(p.status).id===s.id).length; return (c || pFilter === s.id) ? `<button class="chip ${pFilter===s.id?'on':''}" onclick="A.filterProjects('${s.id}')">${esc(s.label)} ${c}</button>` : ''; }).join('')}
       </div>
-      ${backupCardHTML()}`}
+      `}
       ${n ? `<div id="plist" style="margin-top:14px">${projectsListHTML()}</div>` : ''}
     </div>
     <div style="height:8px"></div>
   </div>`;
 }
 
+/* the list under the header can be filtered, so the number above it has to be the number
+   of what is on screen: «zzz» used to show the empty state under a header that still
+   claimed the whole library */
+function projectsFiltered(){
+  let list = DB.projects.slice();
+  if (pFilter !== 'all') list = list.filter(p => p.status === pFilter);
+  const q = pQuery.trim();
+  if (q) list = list.filter(p => (p.name + ' ' + (p.client || '') + ' ' + (p.address || '') + ' ' + (p.notes || '')).includes(q));
+  return list;
+}
+function projectStatsText(){
+  const n = DB.projects.length;
+  const media = DB.projects.reduce((s, p) => s + (p.media || []).length, 0);
+  const linked = (typeof Drive !== 'undefined' && Drive.connected());
+  const shown = projectsFiltered();
+  if (shown.length !== n){
+    const mf = shown.reduce((s, p) => s + (p.media || []).length, 0);
+    return `${shown.length} من ${n} مشروع · ${mf} مرفق من ${media}`;
+  }
+  return `${n} مشروع · ${media} ${linked ? 'مرفق محفوظ' : 'مرفق على الجهاز ده'}`;
+}
 function projectsListHTML(){
   let list = DB.projects.slice().sort((a,b) => b.updatedAt - a.updatedAt);
   if (pFilter !== 'all') list = list.filter(p => p.status === pFilter);
@@ -562,6 +716,22 @@ function coversWanted(){
   }catch(e){}
 }
 
+/* the projects list is the only screen where "painted" and "no cover" mean anything, so the
+   numbers are captured while it is on screen and kept for the settings line */
+function _snapListPaint(){
+  setTimeout(() => {
+    try {
+      if (routeOf() !== '/') return;
+      const tiles = [...document.querySelectorAll('#view .tile')];
+      if (!tiles.length) return;
+      window._listPaint = {
+        painted: tiles.filter(t => { const im = t.querySelector('img'); return im && im.naturalWidth > 0; }).length,
+        noCover: tiles.filter(t => !t.querySelector('img') && t.querySelector('.none')).length,
+        at: Date.now()
+      };
+    } catch(e){}
+  }, 1500);
+}
 function projectTile(p){
   const src = coverSrc(p);
   const n = p.media.length;
@@ -580,19 +750,24 @@ function projectTile(p){
 
 function viewProject(id){
   const p = findProject(id);
-  if (!p) return `${topbar('المشروع','PROJECT',{back:'#/'})}<div class="pad"><div class="empty">المشروع مش موجود.</div></div>`;
+  if (!p) return `${topbar('المشروع','مشروع',{back:'#/'})}<div class="pad"><div class="empty">المشروع مش موجود.</div></div>`;
   const src = coverSrc(p);
   const counts = {}; M_KINDS.forEach(k => counts[k.id] = p.media.filter(m => m.kind === k.id).length);
   const inView = mFilter === 'all' ? p.media : p.media.filter(m => m.kind === mFilter);
   const media = inView.filter(m => isImage(m) || isVideo(m));
-  const filesInView = inView.filter(m => !isImage(m) && !isVideo(m));
+  /* a «لوحة تنفيذية» is a PDF, but it belongs to the grid it is counted in: the chip said 1
+     over an empty grid because the plan had no tile anywhere. Its first page is drawn on the
+     device with the bundled pdf.js and kept, so the tile shows the sheet itself. */
+  const plans = inView.filter(m => m.kind === 'plan');
+  const filesInView = inView.filter(m => !isImage(m) && !isVideo(m) && m.kind !== 'plan');
   const posts = projectPosts(p.id).sort((a,b)=>dnum(a.date)-dnum(b.date));
 
   /* records that came from the Drive path carry a file id and no thumbnail at all;
      the worker hands out a small copy for those, and the page repaints when it lands */
   try { if (typeof Drive !== 'undefined' && Drive.connected() && (p.media || []).some(x => x && x.driveId && !x.thumbLink && isImage(x))) { setTimeout(() => { Drive.fetchThumbs(24).catch(() => {}); }, 120); } } catch(e){}
   const coverBig = coverBigSrc(p);
-  return `${topbar(p.name, 'PROJECT', { back:'#/', actions:
+  if (plans.length) setTimeout(() => { try { fillPlanPosters(); } catch(e){} }, 60);
+  return `${brandHead()}${topbar(p.name, 'مشروع', { back:'#/', actions:
       `<button class="iconbtn" onclick="A.editProjectSheet('${p.id}')" aria-label="تعديل">${icon('edit')}</button>` })}
   <div class="pad">
     <div class="section" style="margin-top:14px">
@@ -609,42 +784,48 @@ function viewProject(id){
       </div>
     </div>
 
-    ${Sync.chipHTML('project', p.id)}
     <div class="section">
       <div class="eyebrow" style="margin-bottom:10px">حالة المشروع</div>
       <div class="seg">
         ${P_STATUS.map(s => `<button class="${p.status===s.id?'on':''}" onclick="A.setProjectStatus('${p.id}','${s.id}')">${esc(s.label)}</button>`).join('')}
       </div>
-      <p class="hint">${esc(pStatus(p.status).hint)}</p>
     </div>
 
     <div class="section">
       <div class="sechead">
         <div><h2 class="h2">محتويات الموقع</h2>
-          <p class="sub">${p.media.length} مرفق · اضغط على أي قسم تشوفه</p></div>
-        <button class="btn sm primary" onclick="A.addMediaSheet('${p.id}')">${icon('plus',16)} ضيف</button>
+          <p class="sub">${p.media.length} مرفق${(p.media || []).some(m => isImage(m) || isVideo(m)) ? ' · اضغط مطوّل على الصورة تمسحها' : ''}</p></div>
+        <div class="row" style="gap:8px">
+          ${mFilter !== 'all' && inView.length ? `<button class="iconbtn plain mdel" aria-label="امسح كل اللي في القسم ده (${inView.length})" title="امسح اللي في القسم ده" onclick="A.deleteCategory('${p.id}','${mFilter}')">${icon('trash',18)}</button>` : ''}
+          <button class="iconbtn" aria-label="ضيف مرفق" title="ضيف" onclick="A.addMediaSheet('${p.id}')">${icon('plus',19)}</button>
+        </div>
       </div>
       ${(() => {
-        const filled = M_KINDS.filter(k => counts[k.id] > 0);
-        const empty = M_KINDS.filter(k => counts[k.id] === 0);
-        return `${filled.length ? `<div class="sects">
-        ${filled.map(k => `<button class="sect ${mFilter===k.id?'on':''}" onclick="A.filterMedia('${mFilter===k.id?'all':k.id}')">
-          <span class="si">${icon(k.icon,19)}</span>
-          <span class="grow"><b>${esc(k.label)}</b><span>${counts[k.id]} مرفق</span></span>
-        </button>`).join('')}
-      </div>` : ''}
-      ${empty.length ? `<p class="hint" style="margin:${filled.length ? '10px' : '0'} 2px 0">لسه فاضي: ${empty.map(k => esc(k.label)).join('، ')}</p>` : ''}`;
+        /* every category keeps its own slot whether or not it holds a file yet. A category
+           that disappears when it is empty reads as a category that was removed («ليه شلت
+           الفيديو من المشروع؟»), and a stacked row per category ate the top of the screen.
+           One compact row, side by side, scrolls sideways if it ever has to. */
+        const chip = (target, label, ic, n, on) => `<button class="mchip ${on?'on':''}" role="tab" aria-selected="${on?'true':'false'}" onclick="A.filterMedia('${target}')">${icon(ic,16)}<span>${esc(label)}</span><b>${n}</b></button>`;
+        /* a category with nothing in it is not a choice: the row is only the kinds that hold
+           a file, plus «الكل». An empty project shows no row at all, not five zeros. */
+        const live = M_KINDS.filter(k => counts[k.id] > 0 || mFilter === k.id);
+        const n = live.length + 1;
+        if (!p.media.length) return '';
+        return `<div class="mstrip" role="tablist" style="grid-template-columns:repeat(${n},minmax(0,1fr))">
+          ${chip('all', 'الكل', 'layers', p.media.length, mFilter === 'all')}
+          ${live.map(k => chip(mFilter === k.id ? 'all' : k.id, k.short || k.label, k.icon, counts[k.id], mFilter === k.id)).join('')}
+        </div>`;
       })()}
       <div style="margin-top:14px">
-        ${media.length ? `<div class="mgrid">${media.map(m => mediaTile(p.id, m, p.cover === m.id)).join('')}</div>` : ''}
-        ${filesInView.length ? `<div class="list" style="margin-top:${media.length?'12px':'0'}">
-          ${filesInView.map(m => `<div class="lrow">
+        ${(media.length || plans.length) ? `<div class="mgrid">${media.map(m => mediaTile(p.id, m, p.cover === m.id)).join('')}${plans.map(m => planTile(p.id, m)).join('')}</div>` : ''}
+        ${filesInView.length ? `<div class="list" style="margin-top:${(media.length || plans.length)?'12px':'0'}">
+          ${filesInView.map(m => `<div class="lrow" role="button" tabindex="0" onclick="A.openFile('${p.id}','${m.id}')">
             <span class="ico">${icon('plan',20)}</span>
             <span class="grow"><b class="ell">${esc(m.label)}</b><small>${esc(fmtSize(m.size))}${m.driveId ? ' · في الدرايف' : `<span data-up="${m.id}">${upText(m)}</span>`}${!m.src && !m.driveId && !m.stored ? ' · محتاج رفع' : ''}</small></span>
-            <button class="btn sm tonal" onclick="A.openFile('${p.id}','${m.id}')">افتح</button>
-            <button class="btn sm ghost" style="padding:0 12px" onclick="A.shareFile('${p.id}','${m.id}')">شارك</button>
+            <button class="iconbtn plain mini" aria-label="شارك الملف" title="شارك" onclick="event.stopPropagation();A.shareFile('${p.id}','${m.id}')">${icon('upload',17)}</button>
+            <button class="iconbtn plain mini del" aria-label="امسح الملف" title="امسح" onclick="event.stopPropagation();A.deleteMedia('${p.id}','${m.id}')">${icon('trash',17)}</button>
           </div>`).join('')}</div>` : ''}
-        ${!media.length && !filesInView.length ? `<div class="empty" style="background:var(--surface);border:1px solid var(--line);border-radius:var(--r)"><span class="em">${icon('image')}</span>${p.media.length ? 'مفيش مرفقات في القسم ده.' : 'لسه مفيش مرفقات.<br>ارفع اللوحات التنفيذية والرندرات من زر «ضيف».'}</div>` : ''}
+        ${!media.length && !plans.length && !filesInView.length ? `<div class="empty" style="background:var(--surface);border:1px solid var(--line);border-radius:var(--r)"><span class="em">${icon('image')}</span>${p.media.length ? 'مفيش مرفقات في القسم ده.' : 'لسه مفيش مرفقات.<br>ارفع اللوحات التنفيذية والرندرات من زر «ضيف».'}</div>` : ''}
       </div>
     </div>
 
@@ -653,9 +834,9 @@ function viewProject(id){
 
     <div class="section">
       <div class="sechead"><div><h2 class="h2">بوستات المشروع</h2>
-        <p class="sub">${posts.length ? posts.length + ' بوست في الجدول' : 'مفيش بوستات مرتبطة'}</p></div>
+        <p class="sub">${posts.length ? posts.length + ' بوست في الجدول' : ''}</p></div>
         <a class="link" href="#/plan">الجدول ${icon('fwd',14)}</a></div>
-      ${posts.length ? posts.map(postRow).join('') : `<div class="empty" style="background:var(--surface);border:1px solid var(--line);border-radius:var(--r)"><span class="em">${icon('calendar')}</span>اعمل بوست من المشروع ده.</div>`}
+      ${posts.length ? posts.map(postRow).join('') : ''}
       <button class="btn tonal block" style="margin-top:4px" onclick="A.newPost('${p.id}')">${icon('plus',17)} بوست جديد من المشروع</button>
     </div>
     <div style="height:8px"></div>
@@ -665,22 +846,152 @@ function viewProject(id){
 function mediaTile(pid, m, isCover){
   /* three honest states: the picture, a Drive badge, or "needs upload". A record whose
      small copy sits in the originals store asks for it and fills in when it arrives. */
-  const thumb = thumbOf(m) || m.poster || (isImage(m) ? imgSrc(m.src || '') : '') || m.thumbLink || serverMediaSrc(m) || '';
-  const stored = !thumb && m.thumbId && isImage(m);
-  if (!thumb && m.driveId && isImage(m)) { try { setTimeout(() => { Drive.fetchThumbs(8).catch(() => {}); }, 120); } catch(e){} }
+  /* memSrc hands back the picture this page already holds for that id and starts the one
+     request for it otherwise: a repaint never asks the Worker for the same file twice */
+  const thumb = picFor(m);
+  /* a video keeps its first frame in the same place a picture keeps its thumbnail */
+  const stored = !thumb && m.thumbId && (isImage(m) || isVideo(m));
+  /* a file that lives on the server and has no copy here yet is loading, not missing */
+  const remote = !thumb && !stored && m.driveId && isImage(m);
   if (stored) { try { loadThumbById(m.thumbId); } catch(e){} }
   const linked = (typeof Drive !== 'undefined' && Drive.connected());
   /* no picture means say why in one quiet line. It never means a dark badge on top of a
      beige box that looks like a control he can press. */
   const why = m.driveId ? (linked ? 'بيحمّل…' : 'مش موصول بدرايف') : (m.stored === true ? '' : 'محتاج رفع');
   const body = thumb ? `<img src="${imgSrc(thumb)}" alt="${esc(m.label)}" loading="lazy" decoding="async">`
-    : stored ? `<img data-tid="${m.thumbId}" alt="${esc(m.label)}" loading="lazy" decoding="async">`
+    : stored ? `<div class="imghold" data-tid="${m.thumbId}" role="img" aria-label="بيحمّل"></div>`
+    : remote ? `<div class="imghold" data-mid="${m.id}" role="img" aria-label="بيحمّل"></div>`
     : `<div class="miss">${icon(m.driveId ? 'cloud' : mKind(m.kind).icon, 22)}${why ? `<span>${why}</span>` : ''}</div>`;
-  return `<button class="mitem${thumb || stored ? '' : ' plain'}" onclick="A.openMedia('${pid}','${m.id}')" aria-label="${esc(m.label)}">
+  /* no quality badge on the tile. He asked for the question to leave the screen: the
+     measurement still exists for our own eyes, and nothing of it is shown to him. */
+  const qb = '';
+  /* the tile itself opens the file; the delete is one small red bin sitting on the tile,
+     because a written «امسح» in a row of written buttons is the thing he asked us to stop */
+  /* the delete does not sit on the picture: a press and hold opens it. He asked for that in
+     so many words — a bin on every tile crowds the picture. */
+  return `<div class="mitem${thumb || stored || remote ? '' : ' plain'}" role="button" tabindex="0" aria-label="${esc(m.label)}"
+    onclick="A.openMedia('${pid}','${m.id}')"
+    onpointerdown="A.holdStart(event,'${pid}','${m.id}')" onpointerup="A.holdEnd(event)"
+    onpointercancel="A.holdEnd(event)" onpointermove="A.holdEnd(event)" oncontextmenu="return false">
     ${body}
+    ${qb}
     ${m.kind === 'video' ? `<div class="play"><span>${icon('video',18)}</span></div>` : ''}
     ${isCover ? `<span class="cov">الغلاف</span>` : ''}
-  </button>`;
+  </div>`;
+}
+
+/* one poster per plan: the first page is drawn by the reader itself the first time he opens
+   the plan, and kept here, so the grid shows the sheet without loading a second PDF engine on
+   every screen render (that is what took the page down). Until then the tile is a document,
+   not a spinner. */
+const _planPoster = new Map();
+function planTile(pid, m){
+  /* the poster is drawn once and kept on the device (see fillPlanPosters), so the grid
+     still shows the sheet after a reload without drawing the PDF again */
+  const cached = _planPoster.get(m.id) || '';
+  const body = cached
+    ? `<img src="${cached}" alt="${esc(m.label)}" loading="lazy" decoding="async">`
+    : `<div class="imghold" data-planposter="${m.id}" role="img" aria-label="${esc(m.label)}">${icon('plan', 20)}</div>`;
+  return `<div class="mitem" role="button" tabindex="0" aria-label="${esc(m.label)}"
+    onclick="A.openMedia('${pid}','${m.id}')"
+    onpointerdown="A.holdStart(event,'${pid}','${m.id}')" onpointerup="A.holdEnd(event)"
+    onpointercancel="A.holdEnd(event)" onpointermove="A.holdEnd(event)" oncontextmenu="return false">
+    ${body}
+    <div class="play"><span>${icon('plan',18)}</span></div>
+  </div>`;
+}
+
+/* the poster kept from the last time the plan was opened: read from the device once per id,
+   and painted into whatever tile is on screen, so a render that happens while the read is
+   still in flight (the first paint before the records arrive) does not lose it */
+const _planPosterAsk = new Map();
+async function fillPlanPosters(){
+  const slots = [...document.querySelectorAll('[data-planposter]')];
+  if (!slots.length) return;
+  for (const el of slots){
+    const mid = el.getAttribute('data-planposter');
+    if (!mid) continue;
+    let u = _planPoster.get(mid) || '';
+    if (!u){
+      if (!_planPosterAsk.has(mid)){
+        _planPosterAsk.set(mid, (async () => {
+          try { const b = await Orig.get('planposter:' + mid); return b ? URL.createObjectURL(b) : ''; }
+          catch(e){ return ''; }
+        })());
+      }
+      u = await _planPosterAsk.get(mid);
+      if (u) _planPoster.set(mid, u);
+    }
+    if (!u) continue;
+    const now = document.querySelector('[data-planposter="' + mid + '"]');
+    if (now && now.parentElement) now.outerHTML = `<img src="${u}" alt="" loading="lazy" decoding="async">`;
+  }
+}
+
+/* ---------- the post itself, in the planner ----------
+   His words: «مفيش بوست فعلي ظاهر بحجمه ونوعه ومحتواه». A planner row now carries the slide at
+   the post's own ratio, the format, the day and the caption; a clip carries its still, its
+   length and a play target. The picture is drawn once from the workshop and kept on the phone. */
+const _postPrev = new Map();
+function postIsStory(p){ const f = String((p && p.format) || ''); return f === 'story' || f === 'reel'; }
+function postAspect(p){ return postIsStory(p) ? '9 / 16' : '4 / 5'; }
+function postCarousel(p){ return (DB.carousels || []).find(x => x.id === ((p && p.carouselId) || '')) || null; }
+function postPreviewHTML(p, big){
+  const c = postCarousel(p);
+  const h = big ? 262 : 62;
+  const box = `height:${h}px;aspect-ratio:${postAspect(p)};border-radius:${big ? 16 : 10}px;overflow:hidden;flex:none;position:relative;background:#161616;display:block`;
+  /* a post with no workshop behind it says so, instead of a black square with a glyph */
+  if (!c) return `<span style="${box};background:var(--surface2,#ecece4);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#9a9a8e;text-align:center;padding:4px">${icon('image', big ? 18 : 13)}<b style="font-size:9px;font-weight:600;line-height:1.35">من غير ورشة</b></span>`;
+  const items = c.items || [];
+  const pics = items.filter(x => x.kind !== 'video');
+  const vids = items.filter(x => x.kind === 'video');
+  if (!pics.length && vids.length){
+    const v = vids[0] || {};
+    const d = fmtDur(v.dur);
+    return `<span style="${box}${v.poster ? ';background-image:url(' + imgSrc(v.poster) + ');background-size:cover;background-position:center' : ''}">
+      <span style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center">
+        <span style="width:${big ? 46 : 26}px;height:${big ? 46 : 26}px;border-radius:50%;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;color:#fff">${icon('video', big ? 20 : 13)}</span></span>
+      ${d ? `<span style="position:absolute;inset-inline-start:5px;bottom:5px;background:rgba(0,0,0,.62);color:#fff;font-size:10px;padding:1px 6px;border-radius:999px">${esc(d)}</span>` : ''}
+    </span>`;
+  }
+  const u = _postPrev.get(p.id);
+  if (u) return `<img src="${u}" alt="" style="${box};object-fit:cover">`;
+  return `<span class="imghold" data-postprev="${p.id}" style="${box};display:flex;align-items:center;justify-content:center;color:#8a8a80">${icon('image', big ? 20 : 14)}</span>`;
+}
+/* the drawn slide lands in every copy of that post's frame on screen, however many renders
+   happened while the picture was still being drawn */
+async function fillPostPreviews(){
+  const slots = [...document.querySelectorAll('[data-postprev]')];
+  if (!slots.length) return;
+  for (const el of slots){
+    const pid = el.getAttribute('data-postprev');
+    const p = findPost(pid);
+    if (!p) continue;
+    let u = _postPrev.get(pid);
+    if (!u){
+      try { u = await postPreviewUrl(p); } catch(e){ u = ''; }
+      if (!u){
+        /* nothing to draw with on this device: words, never a black square. The picture can
+           be missing because it lives on another phone, or because its upload never finished. */
+        document.querySelectorAll('[data-postprev="' + pid + '"]').forEach(node => {
+          const box = document.createElement('span');
+          box.setAttribute('role', 'img');
+          box.setAttribute('aria-label', 'الصورة مش على الجهاز ده');
+          box.style.cssText = node.style.cssText + ';display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#9a9a8e;background:#f0f0e8;text-align:center;padding:4px';
+          box.innerHTML = icon('image', 14) + '<b style="font-size:9px;font-weight:600;line-height:1.35">مش على الجهاز</b>';
+          node.replaceWith(box);
+        });
+        continue;
+      }
+      _postPrev.set(pid, u);
+    }
+    document.querySelectorAll('[data-postprev="' + pid + '"]').forEach(node => {
+      const img = document.createElement('img');
+      img.src = u; img.alt = '';
+      img.style.cssText = node.style.cssText + ';object-fit:cover';
+      node.replaceWith(img);
+    });
+  }
 }
 
 function postRow(p){
@@ -688,6 +999,7 @@ function postRow(p){
   const proj = p.projectId ? findProject(p.projectId) : null;
   return `<button class="post" onclick="A.openPost('${p.id}')">
     <div class="when"><b>${d ? d.getDate() : ''}</b><span>${d ? AR_MONTHS_S[d.getMonth()] : ''}</span></div>
+    ${postPreviewHTML(p, false)}
     <div class="pb">
       <div class="t ell">${esc(p.title || 'بوست من غير عنوان')}</div>
       <div class="m">
@@ -701,74 +1013,120 @@ function postRow(p){
 }
 
 /* ---------- planner ---------- */
-function viewPlan(){
+/* ---------- planner: a week strip, one list, one + ----------
+   His words: «بفتحه فأحس إني تايه، مش عارف أضغط إيه». The tab used to offer three ways in
+   (a + in the header, every day cell, a card list) and every card carried a status pill, a
+   format and a sentence. Now: one + in the header, a seven-day strip (the month grid behind
+   a «الشهر» toggle), and one «اللي جاي» list. Tapping a row opens the post, which is the only
+   screen with details; the status is one dot on the row. */
+let planWeekISO = '';     /* the Saturday the strip starts on; empty means this week */
+let planMonthView = false;
+
+function planWeekStartISO(){
+  const t = new Date(); t.setHours(12, 0, 0, 0);
+  const back = (t.getDay() + 1) % 7;            /* Saturday is the first column */
+  t.setDate(t.getDate() - back);
+  return iso(t);
+}
+function planWeekDates(){
+  const start = parseISO(planWeekISO || planWeekStartISO());
+  const out = [];
+  for (let i = 0; i < 7; i++){ const d = new Date(start); d.setDate(start.getDate() + i); out.push(iso(d)); }
+  return out;
+}
+function planMonthGrid(t){
   const first = new Date(calY, calM, 1);
   const startOffset = (first.getDay() + 1) % 7;
   const daysInMonth = new Date(calY, calM + 1, 0).getDate();
   const prevDays = new Date(calY, calM, 0).getDate();
   const cells = [];
-  for (let i = startOffset - 1; i >= 0; i--) cells.push({ d: prevDays - i, out:true, date: iso(new Date(calY, calM - 1, prevDays - i)) });
-  for (let d = 1; d <= daysInMonth; d++) cells.push({ d, out:false, date: iso(new Date(calY, calM, d)) });
-  while (cells.length % 7) cells.push({ d: cells.length - (startOffset + daysInMonth) + 1, out:true, date:'' });
-  const t = todayISO();
-  const monthPosts = DB.posts.filter(p => { const d = parseISO(p.date); return d && d.getFullYear() === calY && d.getMonth() === calM; })
-    .sort((a,b) => (a.date+a.time).localeCompare(b.date+b.time));
-  const soon = upcomingPosts(3);
+  for (let i = startOffset - 1; i >= 0; i--) cells.push({ d: prevDays - i, date: iso(new Date(calY, calM - 1, prevDays - i)) });
+  for (let d = 1; d <= daysInMonth; d++) cells.push({ d, date: iso(new Date(calY, calM, d)) });
+  while (cells.length % 7) cells.push({ d: '', date: '' });
+  return `<div class="cal">
+    ${AR_DAYS_S.map(d => `<div class="dow">${d}</div>`).join('')}
+    ${cells.map(c => {
+      if (!c.date) return `<div class="day out"></div>`;
+      const ps = DB.posts.filter(p => p.date === c.date);
+      return `<button class="day ${c.date===t?'today':''} ${ps.length?'has':''}" onclick="A.dayOpen('${c.date}')">
+        <span>${c.d}</span>
+        <span class="dots">${ps.slice(0,3).map(p => `<i style="background:${statusColor(p.status)}"></i>`).join('')}</span>
+      </button>`;
+    }).join('')}
+  </div>`;
+}
 
+/* one row: the day, the first words of the post, and its status as a single dot */
+function postRowLite(p){
+  const d = parseISO(p.date);
+  /* the caption he wrote is `captionAr`; the row asked for a `caption` field that never
+     existed, so it fell back to the title and the planner showed no words of the post */
+  const words = String(p.captionAr || p.caption || p.title || 'بوست من غير كلام').replace(/\s+/g, ' ').trim();
+  const head = words.length > 46 ? words.slice(0, 46) + '…' : words;
+  const f = fmtOf(p.format);
+  return `<button class="post" onclick="A.openPost('${p.id}')">
+    <div class="when"><b>${d ? d.getDate() : ''}</b><span>${d ? AR_MONTHS_S[d.getMonth()] : ''}</span></div>
+    ${postPreviewHTML(p, false)}
+    <div class="pb">
+      <div class="t ell">${esc(head)}</div>
+      <div class="m"><span class="x">${icon(f.icon,13)} ${esc(f.label)}</span><span class="x">${esc(relDay(p.date))}</span></div>
+    </div>
+    <span role="button" tabindex="0" aria-label="${esc(tStatus(p.status).label)}" title="${esc(tStatus(p.status).label)}"
+      onclick="event.stopPropagation();A.planStatus('${p.id}')"
+      style="display:inline-flex;align-items:center;gap:5px;flex:none;margin-inline-start:6px">
+      <i style="width:9px;height:9px;border-radius:50%;background:${statusColor(p.status)}"></i>
+      <b style="font-size:10.5px;font-weight:600;color:var(--ink3)">${esc(tStatus(p.status).label)}</b></span>
+  </button>`;
+}
+
+function viewPlan(){
+  const t = todayISO();
+  const soon = sortedPosts().filter(p => p.date >= t).slice(0, 14);
+  const strip = planWeekDates();
   return `${brandHead()}
   <div class="pad">
     <div class="section" style="margin-top:18px">
       <div class="sechead">
-        <div><h2 class="h2">الجدول</h2><p class="sub">${DB.posts.length} بوست · ${DB.posts.filter(p=>p.status==='ready').length} جاهز للنشر</p></div>
-        <button class="btn sm primary" onclick="A.newPost()">${icon('plus',16)} بوست</button>
+        <div><h2 class="h2">الجدول</h2><p class="sub">${DB.posts.length} بوست${DB.posts.filter(p=>p.status==='ready').length ? ' · ' + DB.posts.filter(p=>p.status==='ready').length + ' جاهز للنشر' : ''}</p></div>
+        <button class="iconbtn" aria-label="بوست جديد" title="بوست جديد" onclick="A.newPost()">${icon('plus',19)}</button>
       </div>
-
       <div class="card cardpad">
         <div class="calhead">
-          <button class="iconbtn plain" onclick="A.calMove(-1)" aria-label="الشهر اللي فات">${icon('back',20)}</button>
-          <b>${AR_MONTHS[calM]} ${calY}</b>
-          <button class="iconbtn plain" onclick="A.calMove(1)" aria-label="الشهر اللي جاي">${icon('fwd',20)}</button>
+          <button class="iconbtn plain" onclick="A.planMove(-1)" aria-label="${planMonthView ? 'الشهر اللي فات' : 'الأسبوع اللي فات'}">${icon('back',20)}</button>
+          <b>${planMonthView ? AR_MONTHS[calM] + ' ' + calY : 'الأسبوع'}</b>
+          <div class="row" style="gap:6px;align-items:center">
+            <button class="btn sm ${planMonthView?'tonal':'ghost'}" onclick="A.planToggleMonth()">الشهر</button>
+            <button class="iconbtn plain" onclick="A.planMove(1)" aria-label="${planMonthView ? 'الشهر اللي جاي' : 'الأسبوع اللي جاي'}">${icon('fwd',20)}</button>
+          </div>
         </div>
-        <div class="cal">
-          ${AR_DAYS_S.map(d => `<div class="dow">${d}</div>`).join('')}
-          ${cells.map(c => {
-            if (!c.date) return `<div class="day out"></div>`;
-            const ps = DB.posts.filter(p => p.date === c.date);
-            return `<button class="day ${c.date===t?'today':''} ${ps.length?'has':''}" onclick="A.dayOpen('${c.date}')">
-              <span>${c.d}</span>
+        ${planMonthView ? planMonthGrid(t) : `<div class="cal">
+          ${strip.map(date => {
+            const ps = DB.posts.filter(p => p.date === date);
+            const d = parseISO(date);
+            return `<button class="day ${date===t?'today':''} ${ps.length?'has':''}" onclick="A.dayOpen('${date}')">
+              <span>${d.getDate()}</span>
               <span class="dots">${ps.slice(0,3).map(p => `<i style="background:${statusColor(p.status)}"></i>`).join('')}</span>
             </button>`;
           }).join('')}
-        </div>
+        </div>`}
       </div>
     </div>
 
-    ${soon.length ? `<div class="section">
-      <div class="sechead"><span class="eyebrow">اللي جاي</span></div>
-      ${soon.map(postRow).join('')}
-    </div>` : ''}
-
     <div class="section">
-      <div class="sechead"><span class="eyebrow">الشهر ده · ${monthPosts.length} بوست</span>
+      <div class="sechead"><span class="eyebrow">اللي جاي</span>
         <a class="link" href="#/board">لوحة الحالة ${icon('fwd',14)}</a></div>
-      ${monthPosts.length ? monthPosts.map(postRow).join('') : `<div class="empty" style="background:var(--surface);border:1px solid var(--line);border-radius:var(--r)"><span class="em">${icon('calendar')}</span>الشهر فاضي.<br>اضغط على يوم وحدد بوست.</div>`}
-    </div>
-
-    <div class="section">
-      <div class="row" style="gap:8px">
-        ${T_STATUS.map(s => `<button class="stat" onclick="A.gotoBoard('${s.id}')"><b>${DB.posts.filter(p=>p.status===s.id).length}</b><span>${esc(s.label)}</span></button>`).join('')}
-      </div>
+      ${soon.length ? soon.map(postRowLite).join('') : `<div class="empty" style="background:var(--surface);border:1px solid var(--line);border-radius:var(--r)"><span class="em">${icon('calendar')}</span>مفيش بوست جاي.<br>اضغط + وابدأ بوست.</div>`}
     </div>
     <div style="height:8px"></div>
   </div>`;
 }
 
 function viewBoard(){
-  return `${topbar('لوحة المحتوى','CONTENT BOARD',{back:'#/plan'})}
+  return `${topbar('لوحة المحتوى','الجدول',{back:'#/plan'})}
   <div class="pad">
     <p class="sub" style="margin-top:12px">كل مرحلة لوحدها. دوس على أي بوست تعدله.</p>
-    ${T_STATUS.map(s => {
-      const items = sortedPosts().filter(p => p.status === s.id);
+    ${boardColumns().map(s => {
+      const items = sortedPosts().filter(p => String(p.status || '') === s.id);
       return `<div class="section">
         <div class="sechead">
           <div><span class="pill ${s.cls}"><i class="dot"></i>${esc(s.label)}</span>
@@ -776,7 +1134,7 @@ function viewBoard(){
           <span class="muted">${items.length}</span>
         </div>
         ${items.map(postRow).join('') || `<div class="empty" style="padding:16px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r)">مفيش حاجة هنا</div>`}
-        <button class="btn sm ghost block" onclick="A.newPost(null,'${s.id}')">${icon('plus',15)} ضيف في ${esc(s.label)}</button>
+        <button class="iconbtn plain" style="margin:8px auto 0" aria-label="ضيف في ${esc(s.label)}" title="ضيف في ${esc(s.label)}" onclick="A.newPost(null,'${s.id}')">${icon('plus',17)}</button>
       </div>`;
     }).join('')}
     <div style="height:8px"></div>
@@ -787,17 +1145,23 @@ function viewPost(id){
   const isNew = id === 'new';
   if (isNew && !draft) draft = { id:'new', title:'', projectId:'', format:'reel', status:'idea', date: todayISO(), time:'19:00', captionAr:'', captionEn:'', tags:'', notes:'' };
   const p = (draft && draft.id === id) ? draft : findPost(id);
-  if (!p) return `${topbar('بوست','POST',{back:'#/plan'})}<div class="pad"><div class="empty">البوست مش موجود.</div></div>`;
+  if (!p) return `${topbar('بوست','الجدول',{back:'#/plan'})}<div class="pad"><div class="empty">البوست مش موجود.</div></div>`;
   const proj = p.projectId ? findProject(p.projectId) : null;
   const t = todayISO();
   const d0 = new Date(); const d1 = new Date(); d1.setDate(d1.getDate()+1); const d2 = new Date(); d2.setDate(d2.getDate()+2);
   const quick = [{d:iso(d0),l:'النهاردة'},{d:iso(d1),l:'بكرة'},{d:iso(d2),l:'بعد بكرة'}];
 
-  return `${topbar(isNew ? 'بوست جديد' : 'تعديل بوست', isNew ? 'NEW POST' : 'EDIT POST', { back:'#/plan', actions:
-      `<button class="iconbtn" onclick="A.previewPost()" aria-label="معاينة">${icon('eye')}</button>` })}
+  /* the old-version pill used to sit at the top of this screen; it is a quiet icon in the top
+     bar now, and only when there really are old versions to look at */
+  const prevBtn = (!isNew && p.prev && p.prev.length)
+    ? `<button class="iconbtn plain" onclick="A.prevSheet('post','${p.id}')" aria-label="النسخ السابقة" title="النسخ السابقة (${p.prev.length})">${icon('reset')}</button>` : '';
+  return `${topbar(isNew ? 'بوست جديد' : 'تعديل بوست', 'الجدول', { back:'#/plan', actions:
+      prevBtn + `<button class="iconbtn" onclick="A.previewPost()" aria-label="معاينة">${icon('eye')}</button>` })}
   <div class="pad">
     <div class="section" style="margin-top:16px">
-      ${isNew ? '' : Sync.chipHTML('post', id)}
+
+      ${(!isNew && p.carouselId) ? postViewerHTML(p) : ''}
+      ${p.carouselId ? plannerPrepHTML(p) : ''}
       <div class="field"><label>عنوان البوست</label>
         <input id="pt" value="${esc(p.title)}" placeholder="مثال: ريل الصالون" oninput="A.edit('title',this.value)">
       </div>
@@ -811,15 +1175,12 @@ function viewPost(id){
         <div class="seg">${FORMATS.map(f => `<button class="${p.format===f.id?'on':''}" onclick="A.edit('format','${f.id}',true)">${icon(f.icon,15)} ${esc(f.label)}</button>`).join('')}</div>
       </div>
       <div class="field"><label>المرحلة</label>
-        <div class="seg">${T_STATUS.map(s => `<button class="${p.status===s.id?'on':''}" onclick="A.edit('status','${s.id}',true)">${esc(s.label)}</button>`).join('')}</div>
+        <div class="seg wrap">${boardColumns().map(s => `<button class="${String(p.status||'')===s.id?'on':''}" onclick="A.edit('status','${s.id}',true)">${esc(s.label)}</button>`).join('')}</div>
       </div>
     </div>
 
     <div class="section">
       <div class="eyebrow" style="margin-bottom:10px">ميعاد النشر</div>
-      <div class="chips" style="margin-bottom:10px">
-        ${quick.map(q => `<button class="chip ${p.date===q.d?'on':''}" onclick="A.setPostDate('${q.d}')">${q.l}</button>`).join('')}
-      </div>
       <div class="two">
         <div class="field"><label>التاريخ</label><input type="date" value="${esc(p.date)}" onchange="A.edit('date',this.value)"></div>
         <div class="field"><label>الساعة</label><input type="time" value="${esc(p.time)}" onchange="A.edit('time',this.value)"></div>
@@ -829,15 +1190,18 @@ function viewPost(id){
     <div class="section">
       <div class="sechead">
         <div><h2 class="h2">الكابشن</h2><p class="sub">«اقترح» يبني مسودة من بيانات المشروع</p></div>
-        <button class="btn sm tonal" onclick="A.suggest()">${icon('sparkle',15)} اقترح</button>
+        <div class="row" style="gap:6px">
+          <button class="btn sm tonal" onclick="A.suggest()">${icon('sparkle',15)} اقترح</button>
+          <button class="iconbtn plain" aria-label="انسخ الكابشن والهاشتاجات" title="انسخ الكل" onclick="A.copyAll()">${icon('copy',17)}</button>
+        </div>
       </div>
-      <div class="field"><label>عربي <button class="link" onclick="A.copyCaption('ar')">${icon('copy',13)} نسخ</button></label>
+      <div class="field"><label>عربي</label>
         <textarea id="car" oninput="A.edit('captionAr',this.value)" placeholder="اكتب الكابشن العربي…">${esc(p.captionAr)}</textarea>
       </div>
-      <div class="field"><label>English <button class="link" onclick="A.copyCaption('en')">${icon('copy',13)} نسخ</button></label>
+      <div class="field"><label>English</label>
         <textarea id="cen" oninput="A.edit('captionEn',this.value)" placeholder="English caption…" style="direction:ltr;text-align:left">${esc(p.captionEn)}</textarea>
       </div>
-      <div class="field"><label>هاشتاجات <button class="link" onclick="A.copyCaption('tags')">${icon('copy',13)} نسخ</button></label>
+      <div class="field"><label>هاشتاجات</label>
         <input id="ptg" value="${esc(p.tags)}" placeholder="#تصميم_داخلي #ArtDar" oninput="A.edit('tags',this.value)">
       </div>
       <div class="field"><label>ملاحظات</label>
@@ -853,11 +1217,11 @@ function viewPost(id){
       </button>
     </div>` : ''}
 
-    <div style="height:104px"></div>
+    <div style="height:calc(160px + env(safe-area-inset-bottom))"></div>
   </div>
   <div class="savebar" id="savebar"><div class="sbin">
     <button class="btn primary grow" onclick="A.savePost('${isNew?'new':p.id}')">${isNew ? 'احفظ البوست' : 'حفظ التعديل'}</button>
-    ${!isNew ? `<button class="btn danger" aria-label="حذف البوست" style="flex:0 0 auto;min-height:44px;min-width:44px;padding:0 14px;display:inline-flex;align-items:center;justify-content:center;gap:6px" onclick="A.deletePost('${p.id}')">${icon('trash',17)}<span style="font-size:13px;font-weight:700">حذف البوست</span></button>` : ''}
+    ${!isNew ? `<button class="btn danger" aria-label="حذف البوست" title="حذف البوست" onclick="A.deletePost('${p.id}')">${icon('trash',18)}</button>` : ''}
   </div></div>`;
 }
 
@@ -899,9 +1263,14 @@ function viewAccount(){
      This used to be a bare identifier that was never defined anywhere, so this screen threw
      and rendered blank; the value is computed here instead of guessed */
   const canWriteDrive = !!(on && ready && !(typeof Session !== 'undefined' && Session.state === 'readonly'));
-  const total = DB.projects.reduce((n,p) => n + p.media.length, 0);
-  const up = DB.projects.reduce((n,p) => n + p.media.filter(m => m.driveId).length, 0);
-  const errs = DB.projects.reduce((n,p) => n + p.media.filter(m => m.driveState === 'error').length, 0);
+  /* one walk and one denominator: carousel slides count too, and the uploaded number can
+     never print above the total (it read «25 من 24») */
+  const allMedia = [];
+  (DB.projects || []).forEach(p => (p.media || []).forEach(m => allMedia.push(m)));
+  (DB.carousels || []).forEach(c => (c.items || []).forEach(m => allMedia.push(m)));
+  const total = allMedia.length;
+  const up = Math.min(total, allMedia.filter(m => m && m.driveId).length);
+  const errs = allMedia.filter(m => m && m.driveState === 'error').length;
   return `${topbar('حسابك', 'ACCOUNT', { back:'#/settings' })}
   <div class="pad">
     ${Sync.cardHTML()}
@@ -974,6 +1343,50 @@ function storageLine(){
   return (s && s.usage) ? (mbText(s.usage) + ' · ' + n) : n;
 }
 
+/* the diagnostic line: reads the last storage scan, so one screenshot answers where a cover
+   is lost — how many records, how many claim a local thumb, how many really have one, and
+   what the last media request returned */
+function _diag(k){
+  const s = _storageInfo;
+  if (!s) return '…';
+  if (k === 'records') return s.records == null ? '…' : s.records;
+  if (k === 'plannerRecs') return s.plannerRecs == null ? '…' : s.plannerRecs;
+  if (k === 'withThumbId') return s.withThumbId == null ? '…' : s.withThumbId;
+  if (k === 'thumbBlobs') return s.thumbBlobs == null ? '…' : (s.thumbBlobs < 0 ? '؟' : s.thumbBlobs);
+  if (k === 'withDrive') return s.withDrive == null ? '…' : s.withDrive;
+  if (k === 'withServer') return s.withServer == null ? '…' : s.withServer;
+  if (k === 'projects') return s.projects == null ? '…' : s.projects;
+  if (k === 'painted') return s.painted == null ? '…' : s.painted;
+  if (k === 'noCover') return s.noCover == null ? '…' : s.noCover;
+  if (k === 'mediaFails') return s.mediaFails == null ? '…' : s.mediaFails;
+  return s.lastMedia || '—';
+}
+let diagOpen = false;
+/* the only question this screen answers without being asked is whether something is wrong.
+   A wall of counters belongs behind a tap, not on the screen he opens to change a setting. */
+function connProblem(){
+  try{
+    const fails = Number(_diag('mediaFails')) || 0;
+    if (fails > 0) return true;
+    if (typeof Sync !== 'undefined' && Sync.failedPull && Sync.failedPull()) return true;
+    if (typeof Drive !== 'undefined' && !Drive.connected() && (DB.projects || []).some(p => (p.media || []).length)) return true;
+  }catch(e){}
+  return false;
+}
+/* one action between the two looks: the attribute on <html> does the rest */
+function applyPalette(){
+  try {
+    const pal = (DB.settings && DB.settings.palette) === 'gold' ? 'gold' : 'olive';
+    document.documentElement.setAttribute('data-pal', pal);
+  } catch(e){}
+}
+function setPalette(p){
+  DB.settings.palette = (p === 'gold') ? 'gold' : 'olive';
+  try { save(); } catch(e){}
+  applyPalette();
+  try { render(); } catch(e){}
+  toast(p === 'gold' ? 'الأسود والأبيض والذهبي' : 'الزيتوني');
+}
 function viewSettings(){
   const kb = storageKB();
   const pct = Math.min(100, Math.round(kb / 5120 * 100));
@@ -1006,7 +1419,7 @@ function viewSettings(){
           <span class="grow"><b>استرجع من نسخة</b><small>اختار الملف اللي نزلته</small></span><span class="chev">${icon('fwd',18)}</span>
           <input type="file" accept="application/json,.json" style="display:none" onchange="A.importBackup(this.files[0])"></label>
       </div>
-      <p class="hint">شغلك محفوظ في درايف حسابك، وبيظهر على أي جهاز تدخل منه بنفس الحساب. النسخة دي زيادة للاحتياط، لو حبيت تحتفظ بنسخة على جهازك.</p>
+      <p class="hint">شغلك محفوظ في درايف ArtDar بتاع حسابك، وبيظهر على أي جهاز تدخل منه بنفس الحساب. النسخة دي زيادة للاحتياط، لو حبيت تحتفظ بنسخة على جهازك.</p>
     </div>
 
     <div class="section" style="margin-top:18px">
@@ -1017,6 +1430,13 @@ function viewSettings(){
         ${(typeof Session !== 'undefined' && Session.signedIn()) ? `<button class="lrow" onclick="A.signOut()"><span class="ico">${icon('reset',20)}</span>
           <span class="grow"><b>خروج</b><small>شغلك بيفضل على الجهاز ده، ومش بيتمسح لما تخرج</small></span><span class="chev">${icon('fwd',18)}</span></button>` : ''}
       </div>
+    </div>
+
+    <div class="section" style="margin-top:18px">
+      <div class="eyebrow" style="margin-bottom:8px">الاتصال والصور</div>
+      <button class="lrow" onclick="A.toggleDiag()"><span class="ico">${icon('cloud',20)}</span>
+        <span class="grow"><b>${connProblem() ? 'فيه مشكلة في الاتصال' : 'الاتصال تمام'}</b><small>${connProblem() ? 'الصور ممكن متظهرش لحد ما النت يرجع — دوس تشوف التفاصيل' : 'الصور بتوصل من درايف حسابك'}</small></span><span class="chev">${icon('fwd',18)}</span></button>
+      ${diagOpen ? `<p class="hint" id="diagline" style="line-height:1.9;margin-top:8px">الإصدار ${_buildStamp ? esc(_buildStamp) : '—'} · مشاريع ${_diag('projects')} · ظهر منها ${_diag('painted')} · من غير صورة ${_diag('noCover')} · مرفقات المشاريع ${_diag('records')} · مرفقات البلانر ${_diag('plannerRecs')} · عليها Drive ${_diag('withDrive')} · عليها سيرفر ${_diag('withServer')} · عليها معرّف صورة ${_diag('withThumbId')} · موجود على الجهاز ${_diag('thumbBlobs')} · طلبات فشلت ${_diag('mediaFails')} · آخر طلب ${_diag('lastMedia')}</p>` : ''}
     </div>
 
     <div class="section">
@@ -1030,8 +1450,23 @@ function viewSettings(){
     </div>
 
     <div class="section">
+      <div class="sechead"><span class="eyebrow">الشكل</span></div>
+      <div class="card cardpad">
+        <div class="row" style="gap:10px">
+          <span class="grow"><b style="font-size:14.5px">اللون</b>
+            <small class="muted" style="display:block;margin-top:2px">${(DB.settings && DB.settings.palette) === 'gold' ? 'أسود وأبيض وذهبي' : 'زيتوني (الأصلي)'}</small></span>
+          <button class="btn sm tonal" onclick="A.setPalette('${(DB.settings && DB.settings.palette) === 'gold' ? 'olive' : 'gold'}')">${(DB.settings && DB.settings.palette) === 'gold' ? 'رجّع الزيتوني' : 'جرّب الذهبي'}</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
       <div class="sechead"><span class="eyebrow">المحتوى</span></div>
       <div class="list">
+        ${(() => { const n = [...(DB.projects || []), ...(DB.posts || []), ...(DB.carousels || [])].reduce((k, r) => k + ((r && r.prev) ? r.prev.length : 0), 0); return n ? `<button class="lrow" onclick="A.clearAllPrev()"><span class="ico">${icon('reset',20)}</span>
+          <span class="grow"><b>نسخ سابقة محفوظة</b><small>${n} نسخة — بيانات مشاريع اتعدلت من جهازين في نفس الوقت. مش صور، ومش واخدة مساحة من الدرايف</small></span><span class="chev">${icon('fwd',18)}</span></button>` : ''; })()}
+        <button class="lrow" onclick="A.wipeEverything()"><span class="ico" style="background:var(--dangerbg);color:var(--danger)">${icon('trash',20)}</span>
+          <span class="grow"><b style="color:var(--danger)">امسح كل حاجة</b><small>المشاريع والبوستات والورشة والعملاء — وملفاتهم تروح سلة الدرايف</small></span><span class="chev">${icon('fwd',18)}</span></button>
         <button class="lrow" onclick="A.resetAll()"><span class="ico" style="background:var(--dangerbg);color:var(--danger)">${icon('reset',20)}</span>
           <span class="grow"><b style="color:var(--danger)">ابدأ من الأول</b><small>يمسح كل حاجة من الجهاز ده</small></span><span class="chev">${icon('fwd',18)}</span></button>
       </div>
@@ -1044,10 +1479,34 @@ function viewSettings(){
           <span class="grow"><b style="font-size:15px">ArtDar Robot</b><span class="muted" style="display:block">استوديو محتوى ArtDar</span></span>
           <span class="muted">v${APP_VERSION}${window.APP_BUILD ? ' · ' + esc(String(window.APP_BUILD)) : ''}</span>
         </div>
-        <p class="hint" style="margin-top:14px">شغلك كله محفوظ على درايف ArtDar، وهو المكان الوحيد اللي بيتحفظ فيه. الدخول بحسابك بيقول للتطبيق شغل مين ده، مش بيحفظ حاجة على حسابك. الصور اللي بتشوفها هنا نسخ صغيرة محفوظة عند السيرفر عشان تفتح بسرعة، والأصل بجودته الكاملة بيتفتح من الدرايف لما تدوس عليه.</p>
+        <p class="hint" style="margin-top:14px">شغلك كله محفوظ في درايف ArtDar بتاع حسابك، وهو المكان الوحيد اللي بيتحفظ فيه. الدخول بحسابك بيقول للتطبيق شغل مين ده، مش بيحفظ حاجة على حسابك. الصور اللي بتشوفها هنا نسخ صغيرة محفوظة عند السيرفر عشان تفتح بسرعة، والأصل بجودته الكاملة بيتفتح من الدرايف لما تدوس عليه.</p>
         <p class="hint" style="margin-top:8px;opacity:.7">المتصفح: ${esc(uaLabel())}</p>
       </div>
     </div>
     <div style="height:8px"></div>
   </div>`;
+}
+
+
+/* The walk-through: every picture in this project whose quality is not proven, in one place,
+   with the one thing he can do about it. A list of questions, not a list of faults. */
+function qualitySection(p){
+  try{
+    /* the answer comes from the file, so ask for it from here: once per record, quietly */
+    try { if (window.QualityProbe) QualityProbe.queue(p.id); } catch(e){}
+    const asked = (p.media || []).filter(m => isImage(m) && !m.supersededBy && !m.qualityAck);
+    /* a record still being measured is not a question for him, so it is not in the list */
+    const list = asked.filter(m => { const q = qualityOf(m); return q === 'suspected-copy' || q === 'unknown'; });
+    if (!list.length) return '';
+    const suspected = list.filter(m => qualityOf(m) === 'suspected-copy').length;
+    return `<div class="qsec">
+      <div class="qhead"><b>${list.length} صورة محتاجة تتأكد</b>
+        <span>${suspected ? `${suspected} منها ممكن تكون نسخة مصغّرة، والباقي مقدرناش نقرا الملف. ` : 'مقدرناش نقرا الملف ده. '}مش بنغيّر أي صورة غير لما تختار الأصل بنفسك.</span></div>
+      ${list.map(m => `<div class="qrow" role="button" tabindex="0" onclick="A.openMedia('${p.id}','${m.id}')">
+        <span class="qthumb">${picFor(m) ? `<img src="${imgSrc(picFor(m))}" alt="" loading="lazy">` : icon('image',18)}</span>
+        <span class="qtext"><b>${esc(m.label || 'صورة')}</b><span>${esc(qualityLabel(m).text)}</span></span>
+        <span class="chev">${icon('fwd',18)}</span>
+      </div>`).join('')}
+    </div>`;
+  }catch(e){ return ''; }
 }

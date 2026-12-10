@@ -6,7 +6,7 @@ import { KV, urls } from './core.js';
 
 const apiBase = (env) => env.DRIVE_API_BASE || 'https://www.googleapis.com/drive/v3';
 const upBase  = (env) => env.DRIVE_UPLOAD_BASE || 'https://www.googleapis.com/upload/drive/v3';
-export const MAX_UPLOAD = 25 * 1024 * 1024;
+export const MAX_UPLOAD = 95 * 1024 * 1024;
 
 /* One access token for the whole isolate: cached in KV until shortly before it expires,
    so a burst of uploads does not mean a burst of refreshes. */
@@ -96,19 +96,34 @@ export function safeName(name, fallback){
   return (base || fallback || 'file').slice(0, 120);
 }
 
-export async function uploadFile(env, folderId, name, mime, bytes){
-  const boundary = 'artdar' + crypto.randomUUID().replace(/-/g, '');
-  const meta = JSON.stringify({ name, parents: [folderId], mimeType: mime || 'application/octet-stream' });
-  const head = '--' + boundary + '\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n' + meta
-    + '\r\n--' + boundary + '\r\ncontent-type: ' + (mime || 'application/octet-stream') + '\r\n\r\n';
-  const tail = '\r\n--' + boundary + '--';
-  const body = new Blob([head, bytes, tail]);
-  const r = await call(env, '/files?uploadType=multipart&fields=' + encodeURIComponent('id,name,mimeType,size'), {
-    method: 'POST', headers: { 'content-type': 'multipart/related; boundary=' + boundary }, body
+/* Streamed resumable upload: avoids doubling large files in Worker RAM. */
+export async function uploadFile(env, folderId, name, mime, fileOrBytes, sizeOpt){
+  const ct = mime || 'application/octet-stream';
+  const totalSize = Number(sizeOpt || (fileOrBytes && (fileOrBytes.size ?? fileOrBytes.byteLength)) || 0);
+  const initRes = await call(env, '/files?uploadType=resumable&fields=' + encodeURIComponent('id,name,mimeType,size'), {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json; charset=UTF-8',
+      'x-upload-content-type': ct,
+      ...(totalSize ? { 'x-upload-content-length': String(totalSize) } : {})
+    },
+    body: JSON.stringify({ name, parents: [folderId], mimeType: ct })
   }, true);
+  if (!initRes.ok){
+    const ej = await initRes.json().catch(() => ({}));
+    throw new Error('drive_init_' + initRes.status + ':' + String((ej && ej.error && ej.error.message) || '').slice(0, 120));
+  }
+  const uploadUrl = initRes.headers.get('location');
+  if (!uploadUrl) throw new Error('drive_init_no_location');
+
+  const body = (fileOrBytes && typeof fileOrBytes.stream === 'function') ? fileOrBytes.stream() : fileOrBytes;
+  const upHeaders = { 'content-type': ct };
+  if (totalSize) upHeaders['content-length'] = String(totalSize);
+
+  const r = await fetch(uploadUrl, { method: 'PUT', headers: upHeaders, body });
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j.id) throw new Error('drive_upload_' + r.status + ':' + String((j && j.error && j.error.message) || '').slice(0, 120));
-  return { id: j.id, name: j.name || name, size: Number(j.size || (bytes.byteLength || 0)) };
+  return { id: j.id, name: j.name || name, size: Number(j.size || totalSize || 0) };
 }
 
 /* Trash, never delete: the file stays recoverable in the owner's Drive. */

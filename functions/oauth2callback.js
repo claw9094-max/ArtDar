@@ -7,17 +7,16 @@
    - no kind      : the original app sign-in, unchanged. */
 import { envReady, fail, urls, redirectUri, KV, cookie, rand, sessionCookie, SESSION_TTL } from './_lib/core.js';
 import { one, run, uid, now } from './_lib/db.js';
-import { userCookie, USER_TTL, upsertUser, createSession, connectOwner, createOwnerSession, ownerCookie, OWNER_TTL, ownerRow } from './_lib/user.js';
+import { userCookie, USER_TTL, ownerTokenKey } from './_lib/user.js';
 import { notifyOwner } from './_lib/alert.js';
-import { markSetupUsed } from './_lib/setup.js';
 
-async function identity(accessToken, env){
+async function identity(accessToken){
   try {
-    const r = await fetch(env.GOOGLE_USERINFO_URL || 'https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: 'Bearer ' + accessToken } });
+    const r = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: 'Bearer ' + accessToken } });
     if (!r.ok) return null;
     const j = await r.json();
     if (!j || !j.sub) return null;
-    return { sub: j.sub, email: j.email || '', name: j.name || '', verified: j.email_verified === true };
+    return { sub: j.sub, email: j.email || '', name: j.name || '' };
   } catch (e) { return null; }
 }
 
@@ -63,10 +62,21 @@ export async function onRequestGet({ request, env }){
 
   if (kind === 'user'){
     if (!env.DB) return back('no_db');
-    const who = await identity(data.access_token, env);
+    const who = await identity(data.access_token);
     if (!who || !who.email) return back('user_no_identity');
-    const { userId, created } = await upsertUser(env.DB, who);
-    const sid = await createSession(env, userId);
+    const existing = await one(env.DB, 'SELECT id, name FROM users WHERE google_sub = ?', who.sub);
+    let userId, created = false;
+    if (existing){
+      userId = existing.id;
+      await run(env.DB, 'UPDATE users SET email = ?, name = ?, last_seen_at = ? WHERE id = ?', who.email, who.name || existing.name || '', now(), userId);
+    } else {
+      userId = uid('u');
+      await run(env.DB, 'INSERT INTO users (id, google_sub, email, name, role, status, created_at, last_seen_at) VALUES (?,?,?,?,?,?,?,?)',
+        userId, who.sub, who.email, who.name || '', 'user', 'active', now(), now());
+      created = true;
+    }
+    const sid = rand(32);
+    await KV(env).put('usess:' + sid, JSON.stringify({ user_id: userId, at: Date.now() }), { expirationTtl: USER_TTL });
     if (created){
       /* the owner hears about a new account; the row in alerts records whether it left */
       try { await notifyOwner(env, { id: userId, email: who.email, name: who.name }); } catch(e){}
@@ -79,39 +89,18 @@ export async function onRequestGet({ request, env }){
 
   if (kind === 'owner'){
     if (!env.DB) return back('no_db');
-    const who = await identity(data.access_token, env);
+    if (!data.refresh_token) return back('owner_no_refresh');
+    const who = await identity(data.access_token);
     if (!who || !who.email) return back('owner_no_identity');
-    if (!who.verified) return to('?owner=email_unverified');
-    const r = await connectOwner(env, who, data.refresh_token, data.scope);
-    if (!r.ok) return to('?owner=' + r.why);
-    /* the setup code is spent the moment an owner exists: nothing can reopen this path */
-    await markSetupUsed(env);
-    /* the identity that just proved it holds the storage account also gets the owner
-       admin session, so the removal actions are not open to whoever finds this URL */
-    const osid = await createOwnerSession(env, who.sub);
-    return new Response(null, {
-      status: 302,
-      headers: { location: origin + '/owner?owner=ok', 'set-cookie': ownerCookie(osid, OWNER_TTL), 'cache-control': 'no-store' }
-    });
-  }
-
-  if (kind === 'owner_reconnect'){
-    if (!env.DB) return back('no_db');
-    const owner = await ownerRow(env);
-    if (!owner || !owner.google_sub) return to('?owner=no_owner');
-    const who = await identity(data.access_token, env);
-    if (!who || !who.email) return to('?owner=owner_no_identity');
-    if (!who.verified) return to('?owner=email_unverified');
-    /* the only thing that reopens the connection is the same Google account that held it:
-       anything else is refused and the stored connection is left exactly as it was */
-    if (who.sub !== owner.google_sub) return to('?owner=not_owner');
-    const r = await connectOwner(env, who, data.refresh_token, data.scope);
-    if (!r.ok) return to('?owner=' + r.why);
-    const osid = await createOwnerSession(env, who.sub);
-    return new Response(null, {
-      status: 302,
-      headers: { location: origin + '/owner?owner=reconnected', 'set-cookie': ownerCookie(osid, OWNER_TTL), 'cache-control': 'no-store' }
-    });
+    const cur = await one(env.DB, "SELECT google_sub, email FROM owner_conn WHERE id = 'default'");
+    /* one storage account only: a second Google account cannot take the connection over */
+    if (cur && cur.google_sub && cur.google_sub !== who.sub) return to('?owner=taken');
+    await KV(env).put(ownerTokenKey, data.refresh_token, { expirationTtl: 365 * 86400 });
+    await run(env.DB,
+      "INSERT INTO owner_conn (id, email, google_sub, scope, connected_at, revoked_at) VALUES ('default',?,?,?,?,NULL) " +
+      "ON CONFLICT(id) DO UPDATE SET email = excluded.email, google_sub = excluded.google_sub, scope = excluded.scope, connected_at = excluded.connected_at, revoked_at = NULL",
+      who.email, who.sub, String(data.scope || ''), now());
+    return to('?owner=ok');
   }
 
   /* ---------- original flow, unchanged ---------- */

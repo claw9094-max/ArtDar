@@ -152,9 +152,9 @@ function viewClient(id){
       <div class="ttl"><h1>${esc(c.name || 'بدون اسم')}</h1><div class="eyebrow">${Clients.count(c)} سطر · اتعدل ${whenShort(c.updatedAt)}</div></div></div>
     ${info}${blocks}${custom}
     <div class="cacts">
-      <button class="btn" onclick="A.clientCustomNew('${c.id}')">${icon('plus',16)} قسم جديد</button>
+      <button class="iconbtn" onclick="A.clientCustomNew('${c.id}')" aria-label="قسم جديد" title="قسم جديد">${icon('plus',19)}</button>
       <button class="btn" onclick="A.clientCopyFrom('${c.id}')">${icon('folder',16)} استورد قسم</button>
-      <button class="btn tonal" onclick="A.clientPdf('${c.id}')">${icon('download',16)} PDF</button>
+      <button class="iconbtn" onclick="A.clientPdf('${c.id}')" aria-label="نزّل PDF" title="PDF">${icon('download',19)}</button>
     </div>
     <button class="btn ghost block cdanger" onclick="A.clientDelete('${c.id}')">${icon('trash',16)} امسح العميل</button>
   </div>`;
@@ -207,6 +207,9 @@ const ClientsUI = {
    and the file goes to the share sheet. A password never reaches this code path. */
 const ClientPDF = {
   W: 595.28, H: 841.89, M: 42, SCALE: 2.6, LH: 15.5,
+  /* one type scale for the whole file, bigger than the 11px body it used to set: A4 read on a
+     phone needs a body a thumb can follow, and one block per detail rather than a packed list */
+  T: { body:13, bodyLH:19.5, label:9.5, sec:15.5, title:19, date:9.5, rowPad:8, secTop:22, secGap:9 },
   ink: '#1c1c18', soft: '#6c6f63', faint: '#9a9a90', line: '#e6e6dd',
   olive: '#aab96b', oliveDp: '#7f8f4a', head: '#4d5044',
   face(w, s){ return w + ' ' + s + 'px \'PlexAr\',\'IBM Plex Sans Arabic\',system-ui,sans-serif'; },
@@ -274,88 +277,179 @@ const ClientPDF = {
   dateLine(){
     const MON = ['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
     const d = new Date();
-    return d.getDate() + ' ' + MON[d.getMonth()] + ' ' + d.getFullYear();
+    const num = n => String(n).replace(/[0-9]/g, x => '٠١٢٣٤٥٦٧٨٩'[+x]);
+    return num(d.getDate()) + ' ' + MON[d.getMonth()] + ' ' + num(d.getFullYear());
   },
-  header(ctx, c){
+  /* The header is the studio PDF's own: the same lifted black band, the same three fields and
+     the same gold rule, so every file that leaves the app looks like one brand. The client's
+     name, address and the apartment area sit in the band; the title and the date sit under it. */
+  headOf(c){
+    let area = '';
+    try { area = (Studio.headFields ? Studio.headFields().area : '') || ''; } catch(e){}
+    return { client: String(c.name || '').trim(), address: String(c.address || '').trim(), area };
+  },
+  /* his own lifted band, then the three fields he asked the header to carry. The studio PDF
+     puts them in fixed boxes sized for short values; a client's address is longer than that, so
+     here the boxes are measured from their own text and grow downward instead of clipping. */
+  async brandBand(ctx, c){
+    const head = this.headOf(c);
+    const L = Studio.headLayout(ctx, this.W, head);
+    const F = L.F, PW = this.W;
+    const usable = PW - F.pad * 2 - F.gap * 2;
+    const vFont = this.face(500, 12), lFont = this.face(500, 8.5);
+    const wanted = [
+      { label:'CLIENT',  value: head.client || '',  share: 0.36 },
+      { label:'ADDRESS', value: head.address || '', share: 0.40 },
+      { label:'AREA',    value: head.area ? ('= ' + head.area + ' m²') : '', share: 0.24 }
+    ].filter(it => String(it.value).trim());
+    if (!wanted.length) wanted.push({ label:'CLIENT', value:'—', share: 1 });
+    const totalShare = wanted.reduce((n, it) => n + it.share, 0);
+    const items = wanted.map(it => ({ label:it.label, value:it.value, share: it.share / totalShare }));
+    ctx.font = vFont;
+    items.forEach(it => { it.w = Math.round(usable * it.share); it.lines = this.wrap(ctx, it.value, it.w - 18); });
+    const maxLines = Math.max.apply(null, items.map(i => i.lines.length));
+    const boxH = Math.max(F.boxH, 24 + maxLines * 15);
+    const stripH = F.padV * 2 + boxH;
+    const Hh = L.topH + stripH + L.ruleH;
+    ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, PW, Hh);
+    const bandTop = await loadImg('/band-top.png');
+    if (bandTop){ try { ctx.drawImage(bandTop, 0, 0, PW, L.topH); } catch(e){} }
+    let x = PW - F.pad;
+    items.forEach(it => {
+      const bx = x - it.w;
+      const by = L.topH + F.padV;
+      ctx.fillStyle = '#141412';
+      rrPath(ctx, bx, by, it.w, boxH, F.radius); ctx.fill();
+      ctx.strokeStyle = '#3c3a31'; ctx.lineWidth = F.hair;
+      rrPath(ctx, bx + F.hair / 2, by + F.hair / 2, it.w - F.hair, boxH - F.hair, F.radius); ctx.stroke();
+      ctx.direction = 'ltr'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = '#8f8a7e'; ctx.font = lFont;
+      ctx.fillText(it.label, bx + 9, by + 13);
+      ctx.fillStyle = '#f2efe6'; ctx.font = vFont;
+      it.lines.forEach((ln, i) => ctx.fillText(ln, bx + 9, by + 29 + i * 15));
+      x = bx - F.gap;
+    });
+    const rule = await loadImg('/band-rule.png');
+    if (rule){ try { ctx.drawImage(rule, 0, L.topH + stripH, PW, L.ruleH); } catch(e){} }
+    try { ctx.direction = 'rtl'; } catch(e){}
+    return Hh;
+  },
+  title(ctx, c, y){
     const R = this.W - this.M;
-    ctx.textAlign = 'right';
-    ctx.fillStyle = this.oliveDp; ctx.font = this.face(600, 8.5);
-    ctx.fillText('ARTDAR', R, this.M + 2);
-    ctx.fillStyle = this.ink; ctx.font = this.face(700, 21);
-    ctx.fillText(c.name || 'عميل', R, this.M + 28);
-    ctx.fillStyle = this.soft; ctx.font = this.face(400, 9);
-    ctx.fillText(this.dateLine(), R, this.M + 43);
+    ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
+    try { ctx.direction = 'rtl'; } catch(e){}
+    ctx.fillStyle = this.head; ctx.font = this.face(700, this.T.title);
+    ctx.fillText('ملف العميل', R, y + this.T.title);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = this.faint; ctx.font = this.face(400, this.T.date);
+    ctx.fillText(this.dateLine(), this.M, y + this.T.title);
+    try { ctx.direction = 'rtl'; } catch(e){}
     ctx.strokeStyle = this.olive; ctx.lineWidth = 1.6;
-    ctx.beginPath(); ctx.moveTo(this.M, this.M + 53); ctx.lineTo(R, this.M + 53); ctx.stroke();
-    return this.M + 70;
+    ctx.beginPath(); ctx.moveTo(this.M, y + this.T.title + 9); ctx.lineTo(R, y + this.T.title + 9); ctx.stroke();
+    return y + this.T.title + 9 + this.T.secTop;
+  },
+  runningHead(ctx, c, y){
+    const R = this.W - this.M;
+    ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
+    try { ctx.direction = 'rtl'; } catch(e){}
+    ctx.fillStyle = this.soft; ctx.font = this.face(600, 10.5);
+    ctx.fillText('ملف العميل · ' + (c.name || ''), R, y + 10);
+    ctx.strokeStyle = this.line; ctx.lineWidth = 0.8;
+    ctx.beginPath(); ctx.moveTo(this.M, y + 18); ctx.lineTo(R, y + 18); ctx.stroke();
+    return y + 30;
   },
   async build(c){
     await this.ready();
     const blocks = this.blocks(c);
+    const T = this.T;
     const pages = [];
     let pg = this.page();
     let ctx = pg.ctx;
-    let y = this.header(ctx, c);
-    const bottom = this.H - this.M - 12;
-    const turn = () => { pages.push(pg); pg = this.page(); ctx = pg.ctx; y = this.M + 4; };
+    const head = this.headOf(c);
+    let y = 0;
+    try {
+      const Hh = await this.brandBand(ctx, c);
+      y = this.title(ctx, c, Hh + 16);
+    } catch(e){
+      /* the band is decoration, not the file: if it cannot be drawn the details still are */
+      ctx.textAlign = 'right'; ctx.fillStyle = this.ink; ctx.font = this.face(700, T.title);
+      ctx.fillText(c.name || 'عميل', this.W - this.M, this.M + 18);
+      y = this.M + 44;
+    }
+    const bottom = this.H - this.M - 18;
+    const turn = () => {
+      pages.push(pg); pg = this.page(); ctx = pg.ctx;
+      y = this.runningHead(ctx, c, this.M - 12);
+    };
     blocks.forEach((b, bi) => {
       if (b.t === 'kv'){
-        ctx.font = this.face(400, 11);
-        const lines = this.wrap(ctx, b.v, this.W - 2 * this.M - 62);
-        const h = lines.length * this.LH;
+        ctx.font = this.face(500, T.body);
+        const lines = this.wrap(ctx, b.v, this.W - 2 * this.M - 74);
+        const h = Math.max(T.bodyLH, lines.length * T.bodyLH) + T.rowPad * 2;
         if (y + h > bottom) turn();
-        ctx.textAlign = 'right';
-        ctx.font = this.face(400, 9.5); ctx.fillStyle = this.faint;
-        ctx.fillText(b.k, this.W - this.M, y + 10);
-        ctx.font = this.face(600, 11); ctx.fillStyle = this.ink;
-        lines.forEach((ln, i) => ctx.fillText(ln, this.W - this.M - 62, y + 10 + i * this.LH));
-        y += h + 4;
+        ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
+        try { ctx.direction = 'rtl'; } catch(e){}
+        ctx.font = this.face(400, T.label); ctx.fillStyle = this.faint;
+        ctx.fillText(b.k, this.W - this.M, y + T.rowPad + 10);
+        ctx.font = this.face(600, T.body); ctx.fillStyle = this.ink;
+        lines.forEach((ln, i) => ctx.fillText(ln, this.W - this.M - 74, y + T.rowPad + 10 + i * T.bodyLH));
+        y += h;
+        ctx.strokeStyle = this.line; ctx.lineWidth = 0.7;
+        ctx.beginPath(); ctx.moveTo(this.M, y); ctx.lineTo(this.W - this.M, y); ctx.stroke();
         return;
       }
       if (b.t === 'sec'){
-        let need = 36;
+        /* a section never starts at the foot of a page: it takes its title and one row with it */
+        let need = T.secTop + T.sec + 14;
         const nx = blocks[bi + 1];
         if (nx && nx.t === 'row'){
-          ctx.font = this.face(400, 11);
-          const gut = nx.hexCol ? 18 : 0;
-          const nl = this.wrap(ctx, nx.text || '—', this.W - 2 * this.M - gut);
-          need += nl.length * this.LH + 3;
+          ctx.font = this.face(500, T.body);
+          need += this.wrap(ctx, nx.text || '—', this.W - 2 * this.M - 24).length * T.bodyLH + T.rowPad * 2;
         }
-        if (y + need > bottom) turn(); else y += 10;
-        ctx.textAlign = 'right';
-        ctx.font = this.face(600, 12.5); ctx.fillStyle = this.head;
-        ctx.fillText(b.title, this.W - this.M, y + 10);
-        y += 16;
-        ctx.strokeStyle = this.line; ctx.lineWidth = 0.8;
+        if (y + need > bottom) turn();
+        ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
+        try { ctx.direction = 'rtl'; } catch(e){}
+        ctx.fillStyle = this.head; ctx.font = this.face(700, T.sec);
+        ctx.fillText(b.title, this.W - this.M - 12, y + T.secTop + T.sec);
+        ctx.fillStyle = this.olive;
+        this.rr(ctx, this.W - this.M - 4, y + T.secTop + 3, 4, T.sec - 2, 2); ctx.fill();
+        y += T.secTop + T.sec + 8;
+        ctx.strokeStyle = this.line; ctx.lineWidth = 0.9;
         ctx.beginPath(); ctx.moveTo(this.M, y); ctx.lineTo(this.W - this.M, y); ctx.stroke();
-        y += 10;
+        y += T.secGap;
         return;
       }
-      const gutter = b.hexCol ? 18 : 0;
-      const right = this.W - this.M - gutter;
-      ctx.font = this.face(400, 11);
+      /* one detail per block: its own line height, its own padding, a hairline under it */
+      const gut = b.hexCol ? 24 : 0;
+      const right = this.W - this.M - gut;
+      ctx.font = this.face(500, T.body);
       const lines = this.wrap(ctx, b.text || '—', right - this.M);
-      const h = lines.length * this.LH;
+      const h = lines.length * T.bodyLH + T.rowPad * 2;
       if (y + h > bottom) turn();
       if (b.hex){
-        const sx = this.W - this.M - 11;
+        const sx = this.W - this.M - 15;
         ctx.fillStyle = b.hex;
-        this.rr(ctx, sx, y + 1.5, 11, 11, 3); ctx.fill();
+        this.rr(ctx, sx, y + T.rowPad + 1, 15, 15, 4); ctx.fill();
         ctx.strokeStyle = '#c9c9be'; ctx.lineWidth = 0.8;
-        this.rr(ctx, sx, y + 1.5, 11, 11, 3); ctx.stroke();
+        this.rr(ctx, sx, y + T.rowPad + 1, 15, 15, 4); ctx.stroke();
       }
-      ctx.textAlign = 'right'; ctx.fillStyle = this.ink; ctx.font = this.face(400, 11);
-      lines.forEach((ln, i) => ctx.fillText(ln, right, y + 10 + i * this.LH));
-      y += h + 3;
+      ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = this.ink;
+      ctx.font = this.face(500, T.body);
+      try { ctx.direction = 'rtl'; } catch(e){}
+      lines.forEach((ln, i) => ctx.fillText(ln, right, y + T.rowPad + 12 + i * T.bodyLH));
+      y += h;
+      ctx.strokeStyle = this.line; ctx.lineWidth = 0.7;
+      ctx.beginPath(); ctx.moveTo(this.M, y); ctx.lineTo(this.W - this.M, y); ctx.stroke();
     });
     pages.push(pg);
     pages.forEach((p, i) => {
       const k = p.ctx;
-      k.textAlign = 'center'; k.fillStyle = this.faint; k.font = this.face(400, 8.5);
-      k.fillText('ArtDar · ملف العميل', this.W / 2, this.H - this.M + 8);
+      k.textAlign = 'center'; k.fillStyle = this.faint; k.font = this.face(400, 9);
+      try { k.direction = 'rtl'; } catch(e){}
+      k.fillText('ArtDar · ملف العميل', this.W / 2, this.H - this.M + 6);
       k.textAlign = 'left';
       try { k.direction = 'ltr'; } catch(e){}
-      k.fillText((i + 1) + ' / ' + pages.length, this.M, this.H - this.M + 8);
+      k.fillText((i + 1) + ' / ' + pages.length, this.M, this.H - this.M + 6);
       try { k.direction = 'rtl'; } catch(e){}
     });
     const jp = pages.map(p => ({ w: p.cv.width, h: p.cv.height, jpeg: this.jpeg(p.cv) }));

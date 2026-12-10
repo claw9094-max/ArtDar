@@ -5,10 +5,9 @@ CREATE TABLE IF NOT EXISTS users (
   email         TEXT NOT NULL,
   name          TEXT,
   role          TEXT NOT NULL DEFAULT 'user',
-  status        TEXT NOT NULL DEFAULT 'active',   -- active | revoked
+  status        TEXT NOT NULL DEFAULT 'active',
   created_at    INTEGER NOT NULL,
-  last_seen_at  INTEGER,
-  revoked_at    INTEGER
+  last_seen_at  INTEGER
 );
 CREATE TABLE IF NOT EXISTS owner_conn (
   id            TEXT PRIMARY KEY,
