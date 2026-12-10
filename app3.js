@@ -1791,7 +1791,7 @@ function viewStudio(){
         const d0 = it.kind === 'video' ? fmtDur(it.m && it.m.dur) : '';
         const body = it.kind === 'video'
           ? (th
-              ? `<img src="${imgSrc(th)}" alt=""><span class="stplay">${icon('video',14)}</span>${d0 ? `<span class="stdur">${d0}</span>` : ''}`
+              ? `<img src="${imgSrc(th)}" alt="">`
               : `<div class="stph stvid">${icon('video',20)}<b>${esc(d0 || 'فيديو')}</b></div>`)
           : (th ? `<img src="${th}" alt="" >` : (it.m && it.m.driveId ? `<div class="stph imghold" data-mid="${it.m.id}"></div>` : `<div class="stph">${icon('cloud',18)}</div>`));
         return `
@@ -1799,7 +1799,7 @@ function viewStudio(){
           <div class="stnum">${i + 1}</div>
           ${body}
           ${it.kind === 'video' ? `<button class="stplaybtn" onclick="event.stopPropagation();A.studioPlay('${it.id}')" aria-label="شغّل الفيديو">${icon('video',14)}</button>` : ''}
-          <div class="stmeta">${esc(it.name)}</div>
+          <div class="stmeta">${d0 ? `<span class="stdur">${d0}</span>` : ''}<span class="stname">${esc(it.name)}</span></div>
           <div class="stact">
             <button class="iconbtn plain" onclick="Studio.actions('${it.id}')" aria-label="خيارات الصورة">⋯</button>
           </div>

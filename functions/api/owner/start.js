@@ -1,23 +1,33 @@
-/* GET /api/owner/start — connect the OWNER's own Google account as the app's storage
-   backend. This is the only flow that asks for drive.file, and it is meant to be run once,
-   by the owner, from the owner screen. access_type=offline + prompt=consent is what makes
-   Google return a refresh token we can keep server-side. */
-import { envReady, fail, json, pkce, rand, urls, redirectUri, KV, PKCE_TTL } from '../../_lib/core.js';
+/* GET /api/owner/start?code=… — begins the owner's storage connection.
+   Refused unless the one-time setup code matches, and refused for everyone once an owner
+   exists. A public URL must not be enough to take the storage over. */
+import { envReady, fail, json, urls, redirectUri, KV, rand, pkce } from '../../_lib/core.js';
+import { ownerRow } from '../../_lib/user.js';
+import { setupRefusal } from '../../_lib/setup.js';
 
 export async function onRequestGet({ request, env }){
-  if (!envReady(env) || !env.DB) return fail(500, 'not_configured');
+  if (!envReady(env)) return fail(500, 'not_configured');
+  const url = new URL(request.url);
+  const code = url.searchParams.get('code') || '';
+  const owner = env.DB ? await ownerRow(env) : null;
+  const refusal = await setupRefusal(env, code, owner);
+  if (refusal) return fail(403, refusal);
+
   const { verifier, challenge } = await pkce();
   const state = rand(24);
-  await KV(env).put('pkce:' + state, JSON.stringify({ verifier, kind: 'owner', at: Date.now() }), { expirationTtl: PKCE_TTL });
-  const u = new URL(urls(env).auth);
-  u.searchParams.set('client_id', env.GOOGLE_CLIENT_ID);
-  u.searchParams.set('redirect_uri', redirectUri(env, request));
-  u.searchParams.set('response_type', 'code');
-  u.searchParams.set('scope', 'openid email https://www.googleapis.com/auth/drive.file');
-  u.searchParams.set('access_type', 'offline');
-  u.searchParams.set('prompt', 'consent');
-  u.searchParams.set('code_challenge', challenge);
-  u.searchParams.set('code_challenge_method', 'S256');
-  u.searchParams.set('state', state);
-  return json({ url: u.toString(), scope: 'openid email drive.file' });
+  await KV(env).put('pkce:' + state, JSON.stringify({ verifier, at: Date.now(), kind: 'owner' }), { expirationTtl: 600 });
+
+  const q = new URLSearchParams({
+    client_id: env.GOOGLE_CLIENT_ID,
+    redirect_uri: redirectUri(env, request),
+    response_type: 'code',
+    scope: 'openid email https://www.googleapis.com/auth/drive.file',
+    access_type: 'offline',
+    prompt: 'consent',
+    include_granted_scopes: 'true',
+    state,
+    code_challenge: challenge,
+    code_challenge_method: 'S256'
+  });
+  return json({ url: urls(env).auth + '?' + q.toString() });
 }

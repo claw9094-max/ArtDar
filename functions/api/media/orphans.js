@@ -6,7 +6,7 @@
    cannot take a file an existing record still needs. */
 import { envReady, fail, json, KV } from '../../_lib/core.js';
 import { currentUser } from '../../_lib/user.js';
-import { ownerAccessToken } from '../../_lib/drive.js';
+import { ownerAccessToken, ownerUnavailable } from '../../_lib/drive.js';
 import { all } from '../../_lib/db.js';
 
 export async function onRequestPost({ request, env }){
@@ -18,7 +18,7 @@ export async function onRequestPost({ request, env }){
   const folderId = await KV(env).get('udir:' + me.id);
   if (!folderId) return json({ ok: true, files: 0, bytes: 0, why: 'no_folder' });
   let token;
-  try { token = await ownerAccessToken(env); } catch (e) { return fail(502, 'owner_not_connected'); }
+  try { token = await ownerAccessToken(env); } catch (e) { return ownerUnavailable(e); }
   const q = encodeURIComponent("'" + folderId + "' in parents and trashed = false");
   let listed;
   try {

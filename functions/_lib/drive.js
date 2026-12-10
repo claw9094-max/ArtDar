@@ -2,31 +2,75 @@
    holds a Drive token; a user session cannot reach this file's exports without the owner
    refresh token that lives in KV. Every write is additive or reversible: files are created
    inside our own folder, and removal is a trash flag, never a delete. */
-import { KV, urls } from './core.js';
+import { KV, json, urls } from './core.js';
 
 const apiBase = (env) => env.DRIVE_API_BASE || 'https://www.googleapis.com/drive/v3';
 const upBase  = (env) => env.DRIVE_UPLOAD_BASE || 'https://www.googleapis.com/upload/drive/v3';
 export const MAX_UPLOAD = 95 * 1024 * 1024;
 
-/* One access token for the whole isolate: cached in KV until shortly before it expires,
-   so a burst of uploads does not mean a burst of refreshes. */
+/* One access token for the whole app, cached in KV until shortly before it expires.
+   Two things used to make a burst of requests each mint its own token, and a refresh
+   that Google refuses (rate limit, a 5xx, a rotated grant) then reached the client as a
+   bare 503. Now: one refresh at a time per isolate, one immediate retry on a transient
+   refusal, a classified reason, and a retryable answer instead of a dead end. */
+let refreshing = null;
+
+function refreshReason(j, status){
+  const e = String((j && j.error) || '');
+  if (e === 'invalid_grant') return 'grant_revoked';
+  if (e === 'invalid_client' || e === 'unauthorized_client') return 'client_rejected';
+  if (e === 'rate_limit_exceeded' || status === 429) return 'rate_limited';
+  if (status >= 500) return 'google_down';
+  if (status >= 400) return 'refresh_refused';
+  return 'refresh_failed';
+}
+
 export async function ownerAccessToken(env){
   const cached = await KV(env).get('owner:access');
   if (cached){
     try { const c = JSON.parse(cached); if (c && c.token && c.exp > Date.now() + 60000) return c.token; } catch (e) {}
   }
+  if (refreshing) return refreshing;
+  refreshing = (async () => { try { return await refreshOwnerToken(env); } finally { refreshing = null; } })();
+  return refreshing;
+}
+
+async function refreshOwnerToken(env){
   const refresh = await KV(env).get('owner:refresh');
-  if (!refresh) throw new Error('no_owner_token');
+  if (!refresh){
+    const e = new Error('token_store_missing'); e.code = 'token_store_missing'; throw e;
+  }
   const body = new URLSearchParams({
     client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET,
     refresh_token: refresh, grant_type: 'refresh_token'
   });
-  const r = await fetch(urls(env).token, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok || !j.access_token) throw new Error('refresh_failed:' + String((j && j.error) || ('http' + r.status)));
-  const ttl = Math.max(60, (j.expires_in || 3600) - 120);
-  await KV(env).put('owner:access', JSON.stringify({ token: j.access_token, exp: Date.now() + ttl * 1000 }), { expirationTtl: ttl });
-  return j.access_token;
+  let last = { status: 0, error: '' };
+  for (let attempt = 0; attempt < 2; attempt++){
+    const r = await fetch(urls(env).token, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.access_token){
+      const ttl = Math.max(60, (j.expires_in || 3600) - 180);
+      try { await KV(env).put('owner:access', JSON.stringify({ token: j.access_token, exp: Date.now() + ttl * 1000 }), { expirationTtl: ttl }); } catch (e) {}
+      return j.access_token;
+    }
+    last = { status: r.status, error: String((j && j.error) || '') };
+    const code = refreshReason(j, r.status);
+    /* a transient refusal is worth one immediate retry; a revoked grant is not */
+    if (code === 'grant_revoked' || code === 'client_rejected') break;
+    await new Promise((res) => setTimeout(res, 400));
+  }
+  const code = refreshReason({ error: last.error }, last.status);
+  try { console.error('owner_refresh_failed', code, last.error, last.status); } catch (e) {}
+  const e = new Error('owner_' + code); e.code = code; throw e;
+}
+
+/* The one answer the client gets when the owner token cannot be minted: retryable,
+   with the reason class so the app can say something true instead of a bare 503. */
+export function ownerUnavailable(e){
+  const code = (e && e.code) || 'refresh_failed';
+  const permanent = code === 'token_store_missing' || code === 'grant_revoked' || code === 'client_rejected';
+  return json({ error: 'owner_unavailable', retryable: !permanent, reason: code }, 503,
+    permanent ? {} : { 'retry-after': '5' });
 }
 
 async function call(env, path, init = {}, upload = false){

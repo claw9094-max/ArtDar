@@ -3,7 +3,7 @@
    DELETE /api/media/:id — soft-deleted in D1 and trashed in Drive + KV thumb cleared. */
 import { envReady, fail, json, KV, rand } from '../../_lib/core.js';
 import { currentUser } from '../../_lib/user.js';
-import { trashFile, ownerAccessToken } from '../../_lib/drive.js';
+import { trashFile, ownerAccessToken, ownerUnavailable } from '../../_lib/drive.js';
 import { one, run, now } from '../../_lib/db.js';
 
 export async function onRequestGet({ request, env, params }){
@@ -85,7 +85,7 @@ export async function onRequestGet({ request, env, params }){
       if (hit){ const j = JSON.parse(hit); j.cached = true; return json(j, 200); }
     } catch (e) {}
     let tk;
-    try { tk = await ownerAccessToken(env); } catch (e) { return json({ ok:false, error:'owner_unavailable' }, 200); }
+    try { tk = await ownerAccessToken(env); } catch (e) { return json({ ok:false, error:'owner_unavailable', retryable:true, reason:(e && e.code) || 'refresh_failed' }, 200); }
     const out = await probeDriveFile(tk, row.drive_file_id);
     if (out && out.ok){
       try { await KV(env).put(pKey, JSON.stringify(out), { expirationTtl: 60 * 60 * 24 * 30 }); } catch (e) {}
@@ -95,7 +95,7 @@ export async function onRequestGet({ request, env, params }){
 
 
   let token;
-  try { token = await ownerAccessToken(env); } catch (e) { return fail(503, 'owner_unavailable'); }
+  try { token = await ownerAccessToken(env); } catch (e) { return ownerUnavailable(e); }
 
   if (wantThumb){
     try {

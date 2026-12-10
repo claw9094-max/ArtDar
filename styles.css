@@ -387,7 +387,9 @@ body.has-toast #view{padding-bottom:calc(var(--toast-h,46px) + 16px)}
 .stcard img,.stcard video{width:100%;height:100%;object-fit:cover;display:block}
 .stnum{position:absolute;top:6px;left:6px;z-index:2;background:var(--olive);color:#23270f;border-radius:999px;font-size:11px;font-weight:700;padding:2px 7px}
 .stph{display:flex;align-items:center;justify-content:center;height:100%;color:var(--ink2)}
-.stmeta{position:absolute;bottom:0;left:0;right:0;font-size:10.5px;padding:14px 6px 5px;color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.68));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stmeta{position:absolute;bottom:0;left:0;right:0;height:24px;display:flex;align-items:center;gap:5px;
+  font-size:10.5px;line-height:1;padding:0 6px;color:#fff;background:rgba(20,22,12,.82);white-space:nowrap;overflow:hidden;z-index:2}
+.stmeta .stname{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .stact{position:absolute;top:4px;right:4px;display:flex;gap:2px;background:rgba(241,241,236,.92);border-radius:999px;padding:2px;z-index:3}
 .stact .iconbtn{width:26px;height:26px;min-width:26px}
 .stout{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:10px}
@@ -543,7 +545,7 @@ body.has-readbar .app{padding-top:var(--readbar-h,46px)}
 
 /* مقبض سحب الصورة في الورشة: ظاهر دايمًا، والسحب بيبدأ منه هو بس */
 .stcard{position:relative}
-.stgrab{position:absolute;left:6px;bottom:6px;width:30px;height:30px;border-radius:50%;border:0;padding:0;display:flex;align-items:center;justify-content:center;background:rgba(241,241,236,.94);color:#5d6a2a;box-shadow:0 1px 4px rgba(0,0,0,.18);touch-action:none;z-index:4}
+.stgrab{position:absolute;left:auto;right:6px;bottom:30px;width:30px;height:30px;border-radius:50%;border:0;padding:0;display:flex;align-items:center;justify-content:center;background:rgba(241,241,236,.94);color:#5d6a2a;box-shadow:0 1px 4px rgba(0,0,0,.18);touch-action:none;z-index:4}
 .stcard.dragging{opacity:.6;outline:2px dashed #aab96b;outline-offset:2px}
 
 /* what is known about a picture's quality: a question, never a verdict on its own */
@@ -600,8 +602,11 @@ body.has-readbar .app{padding-top:var(--readbar-h,46px)}
    the name with its length when there is not, plus a play target that opens the file */
 .stvid{flex-direction:column;gap:4px;background:#1b1d16;color:#e9ead9}
 .stvid b{font-size:11px;font-weight:600;letter-spacing:.04em}
-.stdur{position:absolute;bottom:24px;left:6px;background:rgba(20,22,12,.62);color:#fff;font-size:10px;padding:2px 6px;border-radius:999px;z-index:2}
-.stplaybtn{position:absolute;top:6px;left:6px;width:26px;height:26px;border-radius:50%;border:0;background:rgba(20,22,12,.62);color:#fff;display:grid;place-items:center;z-index:3;padding:0}
+/* the length rides inside the label strip, never on top of the name */
+.stdur{position:static;flex:0 0 auto;background:rgba(255,255,255,.20);color:#fff;font-size:10px;padding:2px 6px;border-radius:999px;line-height:1}
+/* the play target sits in the middle of the picture: clear of the number, the menu, the
+   drag handle and the label strip */
+.stplaybtn{position:absolute;top:calc((100% - 24px)/2);left:50%;transform:translate(-50%,-50%);width:34px;height:34px;border-radius:50%;border:0;background:rgba(20,22,12,.66);color:#fff;display:grid;place-items:center;z-index:3;padding:0}
 .lthumb{width:40px;height:52px;border-radius:10px;object-fit:cover;flex:none;background:var(--surface2)}
 .lthumb-ph{display:flex;align-items:center;justify-content:center;color:#8a8a80}
 
@@ -632,25 +637,75 @@ body.has-readbar .app{padding-top:var(--readbar-h,46px)}
    slide bands. Gold is one shade, #B08D57, used on buttons, thin rules and small marks.
    Nothing here changes layout: it is the same structure with different tokens. */
 html[data-pal="gold"]{
-  /* the gold is measured out of the logo, not invented: the mean of the «ARTDAR» wordmark in
-     logo-1024.png (16,295 gold pixels, x196-806 y671-774) is #836940. The armchair in the mark
-     measures #846a3d, the pendant lamp #77603e, the tagline #665540: the same family. */
-  --bg:#ffffff; --surface:#ffffff; --surface2:#f5f1e9; --surface3:#eae3d5;
-  --line:#e8e1d3; --line2:#d8cdb8;
+  /* black, white and gold, the way he asked for it: pages and bars white, black is the ink
+     (icons, labels, thin rules, the band on the slide), gold is accent only.
+     Gold #C09A3E is the logo's own #886838 lifted for white; #886838 stays for anything on
+     black. Text on gold is near-black #1b1813 (6.69:1); small gold text and rules on white use
+     #8a6e2a (4.83:1). */
+  --bg:#ffffff; --surface:#ffffff; --surface2:#f7f5ef; --surface3:#efece2;
+  --line:#e4e1d8; --line2:#d3cfc3;
   --ink:#15150f; --ink2:#4a463c; --ink3:#877f72;
-  --olive:#836940; --olive-lt:#a88f63; --olive-dp:#6a5433;
-  --olive-soft:#f4eee3; --olive-line:#ded0b7;
-  --gold-ink:#fff8ec;
-  --panel:#15150f; --panel-2:#22221a; --panel-ink:#f5f0e6; --panel-ink2:#c4bcae;
-  --shadow:0 10px 30px rgba(21,21,15,.09); --shadow-sm:0 3px 12px rgba(21,21,15,.07);
+  --olive:#c09a3e; --olive-lt:#d8b75c; --olive-dp:#8a6e2a;
+  --olive-soft:#fbf4e2; --olive-line:#e8d9ae;
+  --gold-ink:#1b1813; --logo-gold:#886838;
+  --panel:#15150f; --panel-ink:#f5f0e6; --panel-ink2:#c4bcae;
+  --shadow:0 10px 30px rgba(21,21,15,.08); --shadow-sm:0 3px 12px rgba(21,21,15,.06);
 }
-html[data-pal="gold"] .topbar{background:var(--panel);padding-bottom:12px;border-radius:0 0 20px 20px}
-html[data-pal="gold"] .topbar h1{color:var(--panel-ink)}
-html[data-pal="gold"] .topbar .eyebrow{color:var(--panel-ink2)}
-html[data-pal="gold"] .topbar .iconbtn{background:rgba(245,240,230,.12);color:var(--panel-ink);border-color:rgba(245,240,230,.16)}
-html[data-pal="gold"] .topbar .iconbtn.plain{background:rgba(245,240,230,.12)}
-html[data-pal="gold"] .tabbar{background:var(--panel);border-top-color:rgba(245,240,230,.10)}
-html[data-pal="gold"] .tabbar a,html[data-pal="gold"] .tabbar button{color:var(--panel-ink2)}
-html[data-pal="gold"] .tabbar .on{color:var(--olive)}
+html[data-pal="gold"] .topbar h1{color:var(--ink)}
+html[data-pal="gold"] .topbar .eyebrow{color:var(--olive-dp)}
+html[data-pal="gold"] .navin{background:var(--surface);border-color:var(--line)}
+html[data-pal="gold"] .nav .tab{color:var(--ink)}
+html[data-pal="gold"] .nav .tab svg{color:var(--ink)}
+html[data-pal="gold"] .nav .tab.on{background:var(--olive);color:var(--gold-ink)}
+html[data-pal="gold"] .nav .tab.on svg{color:var(--gold-ink)}
+html[data-pal="gold"] .nav .tab.gear{background:transparent;color:var(--ink)}
 html[data-pal="gold"] .btn.primary{color:var(--gold-ink)}
 html[data-pal="gold"] .pill{border-color:var(--olive-line)}
+.sbin .btn.danger{box-shadow:none;width:50px;min-width:50px;padding:0;flex:0 0 auto}
+/* one line under the preview: format, day, hour, project - never wrapped to the side of it */
+.pvmeta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:9px 2px 14px;font-size:12.5px}
+
+/* black cards on the white page: the panels that hold a choice (الشكل والمقاس، شكل الإطار, the
+   status board) become black surfaces, gold marks the active choice, everything else on them is
+   light. Only cards that actually hold choices go black, so the page stays white. */
+html[data-pal="gold"] .card:has(.seg),html[data-pal="gold"] .card:has(.fopt){
+  background:var(--panel);border-color:rgba(245,240,230,.10);color:var(--panel-ink);
+  box-shadow:0 14px 34px rgba(21,21,15,.18);
+  /* whatever the card holds that is built from the palette reads light on black: the field under
+     «شكل الإطار», the toggle chips, the rules and the muted text between rows */
+  --surface:rgba(245,240,230,.06); --surface2:rgba(245,240,230,.10); --surface3:rgba(245,240,230,.14);
+  --line:rgba(245,240,230,.14); --line2:rgba(245,240,230,.22);
+  --ink:var(--panel-ink); --ink2:var(--panel-ink2); --ink3:var(--panel-ink2);
+  --olive-soft:rgba(192,154,62,.18); --olive-line:rgba(192,154,62,.45);
+  --shadow:0 10px 30px rgba(0,0,0,.35); --shadow-sm:0 3px 12px rgba(0,0,0,.3)}
+html[data-pal="gold"] .card:has(.seg) h2,html[data-pal="gold"] .card:has(.seg) .h2,
+html[data-pal="gold"] .card:has(.seg) b,html[data-pal="gold"] .card:has(.seg) label,
+html[data-pal="gold"] .card:has(.fopt) h2,html[data-pal="gold"] .card:has(.fopt) .h2,
+html[data-pal="gold"] .card:has(.fopt) b{color:var(--panel-ink)}
+html[data-pal="gold"] .card:has(.seg) .sub,html[data-pal="gold"] .card:has(.seg) .muted,
+html[data-pal="gold"] .card:has(.seg) .hint,html[data-pal="gold"] .card:has(.fopt) .sub,
+html[data-pal="gold"] .card:has(.fopt) .muted,html[data-pal="gold"] .card:has(.fopt) .hint{color:var(--panel-ink2)}
+html[data-pal="gold"] .card:has(.seg) .seg{background:rgba(245,240,230,.08)}
+html[data-pal="gold"] .card:has(.seg) .seg button{color:var(--panel-ink)}
+html[data-pal="gold"] .card:has(.seg) .seg button.on{background:var(--olive);color:var(--gold-ink)}
+html[data-pal="gold"] .card:has(.seg) .seg button.on svg{color:var(--gold-ink)}
+html[data-pal="gold"] .card:has(.fopt) .fopt{background:rgba(245,240,230,.07);border-color:rgba(245,240,230,.14);color:var(--panel-ink)}
+html[data-pal="gold"] .card:has(.fopt) .fopt b{color:var(--panel-ink)}
+html[data-pal="gold"] .card:has(.fopt) .fopt .sub{color:var(--panel-ink2)}
+html[data-pal="gold"] .card:has(.fopt) .fopt.on{background:var(--olive);border-color:var(--olive);color:var(--gold-ink)}
+html[data-pal="gold"] .card:has(.fopt) .fopt.on b,html[data-pal="gold"] .card:has(.fopt) .fopt.on .sub,
+html[data-pal="gold"] .card:has(.fopt) .fopt.on svg{color:var(--gold-ink)}
+
+/* the olive palette's dark-green ink and its green halo would tint the gold. Under gold every
+   active surface uses the one dark ink, and the halo becomes a neutral shadow or none at all */
+html[data-pal="gold"] .chip.on,html[data-pal="gold"] .pchip.on,
+html[data-pal="gold"] .seg button.on,html[data-pal="gold"] .seg.seg4 button.lead.on,
+html[data-pal="gold"] .sect.on .si,html[data-pal="gold"] .mchip.on b,
+html[data-pal="gold"] .cal .day.today,html[data-pal="gold"] .stnum,html[data-pal="gold"] .ptick{
+  color:var(--gold-ink);box-shadow:none}
+html[data-pal="gold"] .btn.primary,html[data-pal="gold"] .tab.on,
+html[data-pal="gold"] #updbar button,html[data-pal="gold"] #readbar button,
+html[data-pal="gold"] #instpill .instgo{box-shadow:0 6px 16px rgba(21,21,15,.16)}
+html[data-pal="gold"] .seg button.on svg,html[data-pal="gold"] .tab.on svg,
+html[data-pal="gold"] .nav .tab.gear.on svg,html[data-pal="gold"] .sect.on .si svg{color:var(--gold-ink)}
+html[data-pal="gold"] .seg.seg4 button.lead.on span{border-bottom-color:var(--gold-ink)}

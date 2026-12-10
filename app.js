@@ -1373,19 +1373,27 @@ function connProblem(){
   }catch(e){}
   return false;
 }
-/* one action between the two looks: the attribute on <html> does the rest */
-function applyPalette(){
-  try {
-    const pal = (DB.settings && DB.settings.palette) === 'gold' ? 'gold' : 'olive';
-    document.documentElement.setAttribute('data-pal', pal);
-  } catch(e){}
+/* one action between the two looks: the attribute on <html> does the rest. The choice is kept
+   on this device as well, because DB.settings travels through sync and a look is a device
+   preference: the phone can stay gold while another device stays olive. */
+function palNow(){
+  try { const v = localStorage.getItem('artdar.pal'); if (v) return v === 'gold' ? 'gold' : 'olive'; } catch(e){}
+  return (DB.settings && DB.settings.palette) === 'gold' ? 'gold' : 'olive';
 }
+function applyPalette(){
+  try { document.documentElement.setAttribute('data-pal', palNow()); } catch(e){}
+}
+/* the palette stays off the live site: the switch only exists on a preview deployment, so the
+   olive look is the only look in production until he asks for the gold. The gold CSS and the
+   helpers above stay in the tree, dormant. */
+const PAL_UI = (() => { try { const h = location.hostname; return h === 'localhost' || h === '127.0.0.1' || (/(^|\.)pages\.dev$/.test(h) && h !== 'artdar.pages.dev'); } catch(e){ return false; } })();
 function setPalette(p){
-  DB.settings.palette = (p === 'gold') ? 'gold' : 'olive';
-  try { save(); } catch(e){}
+  const v = (p === 'gold') ? 'gold' : 'olive';
+  try { localStorage.setItem('artdar.pal', v); } catch(e){}
+  try { DB.settings.palette = v; save(); } catch(e){}
   applyPalette();
   try { render(); } catch(e){}
-  toast(p === 'gold' ? 'الأسود والأبيض والذهبي' : 'الزيتوني');
+  try { toast(v === 'gold' ? 'الأسود والأبيض والذهبي' : 'الزيتوني'); } catch(e){}
 }
 function viewSettings(){
   const kb = storageKB();
@@ -1449,16 +1457,16 @@ function viewSettings(){
       </div>
     </div>
 
-    <div class="section">
+    ${PAL_UI ? `<div class="section">
       <div class="sechead"><span class="eyebrow">الشكل</span></div>
       <div class="card cardpad">
         <div class="row" style="gap:10px">
           <span class="grow"><b style="font-size:14.5px">اللون</b>
-            <small class="muted" style="display:block;margin-top:2px">${(DB.settings && DB.settings.palette) === 'gold' ? 'أسود وأبيض وذهبي' : 'زيتوني (الأصلي)'}</small></span>
-          <button class="btn sm tonal" onclick="A.setPalette('${(DB.settings && DB.settings.palette) === 'gold' ? 'olive' : 'gold'}')">${(DB.settings && DB.settings.palette) === 'gold' ? 'رجّع الزيتوني' : 'جرّب الذهبي'}</button>
+            <small class="muted" style="display:block;margin-top:2px">${palNow() === 'gold' ? 'أسود وأبيض وذهبي' : 'زيتوني (الأصلي)'}</small></span>
+          <button class="btn sm tonal" onclick="setPalette('${palNow() === 'gold' ? 'olive' : 'gold'}')">${palNow() === 'gold' ? 'رجّع الزيتوني' : 'جرّب الذهبي'}</button>
         </div>
       </div>
-    </div>
+    </div>` : ''}
 
     <div class="section">
       <div class="sechead"><span class="eyebrow">المحتوى</span></div>
