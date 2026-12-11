@@ -1,5 +1,5 @@
 # Builds the app and publishes it to the Cloudflare Pages *preview* branch only.
-# Production (branch main on Cloudflare) is never touched by this workflow.
+# Production (branch main on Cloudflare) is deployed only when a commit message carries [deploy-production].
 # Needs one repository secret: CLOUDFLARE_API_TOKEN (Pages: Edit).
 name: Deploy preview
 
@@ -40,9 +40,18 @@ jobs:
           node-version: '20'
 
       - name: Deploy to the preview branch
-        if: env.HAS_TOKEN == 'true'
+        if: env.HAS_TOKEN == 'true' && !contains(github.event.head_commit.message, '[deploy-production]')
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 228605687f7790749f194d7f96b4f670
         working-directory: ${{ runner.temp }}/build/deploy
         run: npx --yes wrangler@3 pages deploy . --project-name artdar --branch preview --commit-dirty=true
+
+      # Production only when the commit message says so, after the owner approved it.
+      - name: Deploy to production
+        if: env.HAS_TOKEN == 'true' && contains(github.event.head_commit.message, '[deploy-production]')
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 228605687f7790749f194d7f96b4f670
+        working-directory: ${{ runner.temp }}/build/deploy
+        run: npx --yes wrangler@3 pages deploy . --project-name artdar --branch main --commit-dirty=true

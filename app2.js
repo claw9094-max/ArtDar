@@ -806,6 +806,20 @@ const A = {
       toast('نزّلنا الملف — افتحه من «التحميلات» وهيظهر في قارئ PDF');
     } finally { A.readerBusy = false; }
   },
+  /* the original from Drive, at full quality, straight to the phone's downloads */
+  async downloadMedia(pid, mid){
+    const p = findProject(pid); if (!p) return;
+    const m = p.media.find(x => x.id === mid); if (!m) return;
+    toast('بينزّل الصورة الأصلية…');
+    let blob = null;
+    if (m.driveId || isServerMediaId(m.id)){ try { blob = await driveBlob(m.driveId || m.id); } catch(e){} }
+    if (!blob){ try { blob = await localBlobOf(m); } catch(e){} }
+    if (!blob){ toast('مش قادر أوصل للصورة الأصلية دلوقتي — جرّب تاني'); return; }
+    const rawLabel = m.label || 'artdar';
+    const fname = /\.[a-z0-9]{2,4}$/i.test(rawLabel) ? rawLabel : rawLabel + extOf(m.mime || blob.type || '');
+    A.downloadBlob(blob, fname);
+    toast('اتنزّلت');
+  },
   async shareFile(pid, mid){
     const p = findProject(pid); if (!p) return;
     const m = p.media.find(x => x.id === mid); if (!m) return;
@@ -2429,8 +2443,17 @@ async function uploadViaServer(p, m, blob){
   return j.media.id;
 }
 
-async function driveBlob(id){
-  if (_driveBlobs.has(id)) return _driveBlobs.get(id);
+/* one download per file however many slots ask for it at the same moment: a post page asked
+   for the same three originals nine times over (27 full files, ~7 MB) before the first landed */
+const _driveBlobWait = new Map();
+function driveBlob(id){
+  if (_driveBlobs.has(id)) return Promise.resolve(_driveBlobs.get(id));
+  if (_driveBlobWait.has(id)) return _driveBlobWait.get(id);
+  const w = _driveBlobFetch(id).finally(() => _driveBlobWait.delete(id));
+  _driveBlobWait.set(id, w);
+  return w;
+}
+async function _driveBlobFetch(id){
   let b;
   if (isServerMediaId(id)){
     /* the worker mints the owner token per request; if Google refuses it once the app
@@ -2846,7 +2869,8 @@ function renderLb(){
     <div class="lbbot">
       ${isPdf ? `<button class="btn primary" onclick="A.openInReader('${lbPid}','${m.id}')">${icon('upload',17)} افتح في قارئ PDF</button>`
         : isVideo(m) || (!isImage(m) && !isVideo(m)) ? `<button class="btn tonal" onclick="A.shareFile('${lbPid}','${m.id}')" aria-label="شارك">${icon('upload',17)}</button>`
-        : ((findProject(lbPid) || {}).cover === m.id
+        : `<button class="btn tonal" onclick="A.downloadMedia('${lbPid}','${m.id}')" aria-label="نزّل الصورة بجودتها الكاملة">${icon('download',17)} نزّل</button>`
+          + ((findProject(lbPid) || {}).cover === m.id
             ? `<span class="sub" style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px">${icon('check',16)} الغلاف الحالي</span>`
             : `<button class="btn primary" onclick="A.setCover('${lbPid}','${m.id}')">${icon('check',17)} خليه الغلاف</button>`)}
     </div>`;
