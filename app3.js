@@ -288,6 +288,12 @@ const Studio = {
     A.studioRerender();
   },
   clear(){ this.items = []; this.invalidate(); A.studioRerender(); },
+  clearAsk(){ confirmSheet('تفضّي الورشة؟', 'الصور هتتشال من الورشة بس. المشاريع والحاجات المحفوظة مش هتتلمس.', 'فضّي', () => this.clear()); },
+  savedSheet(){
+    openSheet(`<div class="sheethead"><div><h3>المحفوظ في الورشة</h3></div>
+      <button class="iconbtn plain" aria-label="اقفل" onclick="A.closeSheet()">${icon('close',20)}</button></div>
+      ${studioSavedListHTML()}`);
+  },
   /* The tile shows the picture and one chip; the order controls live here, in words, so the
      photograph is not covered by four glyph buttons. The number badge still shows the order. */
   actions(id){
@@ -1693,6 +1699,31 @@ function dim(a, b){
    numbers have to be isolated with characters instead of markup */
 function isoNums(t){ return '\u2066' + t + '\u2069'; }
 
+/* the saved carousels open in a sheet from one button, so the workshop starts with the pictures */
+function studioSavedListHTML(){
+  const saved = (DB.carousels || []).slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  return `      <div class="list">
+        ${saved.map(c => {
+          const its = c.items || [];
+          const vids = its.filter(x => x.kind === 'video');
+          const pics = its.filter(x => x.kind !== 'video');
+          const first = its[0] || {};
+          const pv = first.kind === 'video' ? (first.poster || '') : (first.src || '');
+          const d0 = vids.length ? fmtDur(vids[0].dur) : '';
+          const what = vids.length
+            ? ('فيديو' + (pics.length ? ' + ' + pics.length + ' صورة' : '') + (d0 ? ' · ' + d0 : ''))
+            : (pics.length + ' صورة');
+          const gone = !pv && !first.driveId;
+          return `<div class="lrow">
+            ${pv ? `<img class="lthumb" src="${imgSrc(pv)}" alt="">` : `<span class="lthumb lthumb-ph">${icon(vids.length ? 'video' : 'image',16)}</span>`}
+            <span class="grow"><b class="ell">${esc(studioTitleOf(c))}</b><small>${esc((c.format === 'story' ? 'ستوري' : 'كاروسيل') + ' · ' + what + (gone ? ' · مش على الجهاز' : '') + ' · ' + studioWhen(c))}${c.id === Studio.currentId ? ' · مفتوح دلوقتي' : ''}</small></span>
+            <button class="btn sm tonal" onclick="A.closeSheet();Studio.openSaved('${c.id}')">افتح</button>
+            <button class="iconbtn plain" onclick="Studio.deleteSaved('${c.id}')" aria-label="امسح">${icon('trash',18)}</button>
+          </div>`;
+        }).join('')}
+      </div>
+`;
+}
 function viewStudio(){
   /* the workshop used to open empty even with carousels saved, so every visit started with
      «لسه مفيش صور». Open the one he touched last, once per app run, and only when it is empty. */
@@ -1713,31 +1744,40 @@ function viewStudio(){
   return `${topbar('الورشة', kicker)}
   <div class="pad">
     ${typeof driveNoticeHTML === 'function' ? driveNoticeHTML('معاينات الورشة مش ظاهرة لأن الجهاز ده مش موصول بدرايف حسابك') : ''}
-    ${saved.length ? `<div class="section" style="margin-top:14px">
-      <div class="sechead"><div><h2 class="h2">محفوظ في الورشة</h2><p class="sub">${saved.length} ${saved.length === 1 ? 'حاجة محفوظة' : 'حاجات محفوظة'}</p></div></div>
-      <div class="list">
-        ${saved.map(c => {
-          const its = c.items || [];
-          const vids = its.filter(x => x.kind === 'video');
-          const pics = its.filter(x => x.kind !== 'video');
-          const first = its[0] || {};
-          const pv = first.kind === 'video' ? (first.poster || '') : (first.src || '');
-          const d0 = vids.length ? fmtDur(vids[0].dur) : '';
-          const what = vids.length
-            ? ('فيديو' + (pics.length ? ' + ' + pics.length + ' صورة' : '') + (d0 ? ' · ' + d0 : ''))
-            : (pics.length + ' صورة');
-          const gone = !pv && !first.driveId;
-          return `<div class="lrow">
-            ${pv ? `<img class="lthumb" src="${imgSrc(pv)}" alt="">` : `<span class="lthumb lthumb-ph">${icon(vids.length ? 'video' : 'image',16)}</span>`}
-            <span class="grow"><b class="ell">${esc(studioTitleOf(c))}</b><small>${esc((c.format === 'story' ? 'ستوري' : 'كاروسيل') + ' · ' + what + (gone ? ' · مش على الجهاز' : '') + ' · ' + studioWhen(c))}${c.id === Studio.currentId ? ' · مفتوح دلوقتي' : ''}</small></span>
-            <button class="btn sm tonal" onclick="Studio.openSaved('${c.id}')">افتح</button>
-            <button class="iconbtn plain" onclick="Studio.deleteSaved('${c.id}')" aria-label="امسح">${icon('trash',18)}</button>
-          </div>`;
-        }).join('')}
+    ${saved.length ? `<button class="btn tonal block" style="margin-top:14px;justify-content:space-between" onclick="Studio.savedSheet()">
+      <span class="row" style="gap:8px">${icon('layers',17)} المحفوظ في الورشة${curRec ? ' · مفتوح: ' + esc(studioTitleOf(curRec)) : ''}</span><b>${saved.length}</b></button>` : ''}
+    <div class="section" id="itemsblock" style="margin-top:14px">
+      <div class="sechead"><h2 class="h2"><span class="stepn">1</span>الصور والفيديوهات</h2><span class="muted">${items.length}</span></div>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn primary grow" onclick="A.studioAddSheet()">${icon('plus',17)} أضف صور أو فيديو</button>
       </div>
-    </div>` : ''}
+      ${items.length ? `<div class="stgrid">${items.map((it, i) => {
+        const th = it.kind === 'video'
+          ? (it.thumb || (it.m && it.m.poster) || '')
+          : (it.url || (it.thumb ? imgSrc(it.thumb) : '') || (it.m ? memSrc(it.m, false) : ''));
+        const d0 = it.kind === 'video' ? fmtDur(it.m && it.m.dur) : '';
+        const body = it.kind === 'video'
+          ? (th
+              ? `<img src="${imgSrc(th)}" alt="">`
+              : `<div class="stph stvid">${icon('video',20)}<b>${esc(d0 || 'فيديو')}</b></div>`)
+          : (th ? `<img src="${th}" alt="" >` : (it.m && it.m.driveId ? `<div class="stph imghold" data-mid="${it.m.id}"></div>` : `<div class="stph">${icon('cloud',18)}</div>`));
+        return `
+        <div class="stcard" onpointerdown="studioTileStart(event)" onpointerup="studioTileEnd(event,'${it.id}')">
+          <div class="stnum">${i + 1}</div>
+          ${body}
+          ${it.kind === 'video' ? `<button class="stplaybtn" onclick="event.stopPropagation();A.studioPlay('${it.id}')" aria-label="شغّل الفيديو">${icon('video',14)}</button>` : ''}
+          <div class="stmeta">${d0 ? `<span class="stdur">${d0}</span>` : ''}<span class="stname">${esc(it.name)}</span></div>
+          <div class="stact">
+            <button class="iconbtn plain" onclick="Studio.actions('${it.id}')" aria-label="خيارات الصورة">⋯</button>
+          </div>
+          <button class="stgrab" data-grab="${it.id}" aria-label="اسحب لتغيير الترتيب">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg>
+          </button>
+        </div>`;}).join('')}</div>` : `<div class="empty">لسه مفيش صور. ضيف من الموبايل أو من صور مشروع محفوظ.</div>`}
+    </div>
+
     <div class="card cardpad" style="margin-top:12px">
-      <h2 class="h2">الشكل والمقاس</h2>
+      <h2 class="h2"><span class="stepn">2</span>الشكل والمقاس</h2>
       <div class="seg" style="margin-bottom:8px">
         <button class="${Studio.format !== 'story' ? 'on' : ''}" onclick="Studio.setFormat('carousel')">كاروسيل</button>
         <button class="${Studio.format === 'story' ? 'on' : ''}" onclick="Studio.setFormat('story')">ستوري</button>
@@ -1779,43 +1819,13 @@ function viewStudio(){
       </div>
     </div>
 
-    <div class="section" id="itemsblock">
-      <div class="sechead"><h2 class="h2">الصور والفيديوهات</h2><span class="muted">${items.length}</span></div>
-      <div class="row" style="gap:8px;flex-wrap:wrap">
-        <button class="btn primary grow" onclick="A.studioAddSheet()">${icon('plus',17)} أضف صور أو فيديو</button>
-      </div>
-      ${items.length ? `<div class="stgrid">${items.map((it, i) => {
-        const th = it.kind === 'video'
-          ? (it.thumb || (it.m && it.m.poster) || '')
-          : (it.url || (it.thumb ? imgSrc(it.thumb) : '') || (it.m ? memSrc(it.m, false) : ''));
-        const d0 = it.kind === 'video' ? fmtDur(it.m && it.m.dur) : '';
-        const body = it.kind === 'video'
-          ? (th
-              ? `<img src="${imgSrc(th)}" alt="">`
-              : `<div class="stph stvid">${icon('video',20)}<b>${esc(d0 || 'فيديو')}</b></div>`)
-          : (th ? `<img src="${th}" alt="" >` : (it.m && it.m.driveId ? `<div class="stph imghold" data-mid="${it.m.id}"></div>` : `<div class="stph">${icon('cloud',18)}</div>`));
-        return `
-        <div class="stcard" onpointerdown="studioTileStart(event)" onpointerup="studioTileEnd(event,'${it.id}')">
-          <div class="stnum">${i + 1}</div>
-          ${body}
-          ${it.kind === 'video' ? `<button class="stplaybtn" onclick="event.stopPropagation();A.studioPlay('${it.id}')" aria-label="شغّل الفيديو">${icon('video',14)}</button>` : ''}
-          <div class="stmeta">${d0 ? `<span class="stdur">${d0}</span>` : ''}<span class="stname">${esc(it.name)}</span></div>
-          <div class="stact">
-            <button class="iconbtn plain" onclick="Studio.actions('${it.id}')" aria-label="خيارات الصورة">⋯</button>
-          </div>
-          <button class="stgrab" data-grab="${it.id}" aria-label="اسحب لتغيير الترتيب">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg>
-          </button>
-        </div>`;}).join('')}</div>` : `<div class="empty">لسه مفيش صور. ضيف من الموبايل أو من صور مشروع محفوظ.</div>`}
+    <div class="sechead" style="margin-top:18px"><h2 class="h2"><span class="stepn">3</span>جهّز ونزّل</h2></div>
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <button class="btn primary grow" onclick="A.studioBuild()" ${Studio.busy || !items.length ? 'disabled' : ''}>جهّز الكاروسيل</button>
+      ${items.length ? `<button class="iconbtn" onclick="Studio.saveAsk()" aria-label="احفظ في الورشة" title="احفظ في الورشة">${icon('download',18)}</button>` : ''}
+      ${items.length ? `<button class="iconbtn" onclick="Studio.toPlanner()" aria-label="ضيف للجدول" title="ضيف للجدول">${icon('calendar',18)}</button>` : ''}
     </div>
-
-    <div class="row" style="gap:8px;margin-top:6px;flex-wrap:wrap">
-      <button class="btn primary grow" onclick="A.studioBuild()" ${Studio.busy ? 'disabled' : ''}>جهّز الكاروسيل</button>
-      ${items.length ? `<button class="iconbtn" onclick="Studio.saveAsk()" aria-label="حفظ" title="حفظ">${icon('download',18)}</button>` : ''}
-      ${items.length ? `<button class="iconbtn plain" onclick="Studio.toPlanner()" aria-label="ضيف للبلانر" title="ضيف للبلانر">${icon('calendar',18)}</button>` : ''}
-      ${items.length ? `<button class="iconbtn plain" onclick="Studio.clear()" aria-label="فضّي الورشة" title="فضّي الورشة">${icon('trash',18)}</button>` : ''}
-    </div>
-
+    ${items.length ? `<button class="btn ghost sm" style="margin-top:14px;color:var(--danger)" onclick="Studio.clearAsk()">${icon('trash',16)} فضّي الورشة</button>` : ''}
     ${(!Studio.out.length && Studio.stale) ? `<div class="card cardpad" id="staleblock" style="margin-top:12px">
       <p class="sub" style="margin:0">${esc(Studio.stale)}</p>
     </div>` : ''}

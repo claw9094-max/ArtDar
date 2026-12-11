@@ -126,7 +126,11 @@ function viewClient(id){
     <div class="crow"><span>العنوان</span><b>${esc(c.address || '—')}</b></div>
     <div class="crow"><span>الموقع</span><b>${esc(c.location || '—')}</b></div>
   </div>`;
-  const blocks = Clients.sections.map(s => {
+  /* a section with nothing in it is one small chip in a row, not a whole card saying «لسه فاضي» */
+  const emptyS = Clients.sections.filter(s => !Clients.sec(c, s.key).length);
+  const emptyRow = emptyS.length ? `<div class="ccard"><div class="chead"><b>ضيف في قسم</b></div>
+    <div class="emptysects">${emptyS.map(s => `<button onclick="A.clientAdd('${c.id}','${s.key}')">${icon('plus',14)} ${s.title}</button>`).join('')}</div></div>` : '';
+  const blocks = Clients.sections.filter(s => Clients.sec(c, s.key).length).map(s => {
     const rows = Clients.sec(c, s.key);
     const body = rows.length ? rows.map(r => `
       <button class="crow tap" onclick="A.clientRow('${c.id}','${s.key}','${r.id}')">
@@ -149,14 +153,14 @@ function viewClient(id){
     </div>`).join('');
   return `<div class="cwrap">
     <div class="ctop"><a class="iconbtn plain" aria-label="رجوع" href="#/clients">${icon('back',20)}</a>
-      <div class="ttl"><h1>${esc(c.name || 'بدون اسم')}</h1><div class="eyebrow">${Clients.count(c)} سطر · اتعدل ${whenShort(c.updatedAt)}</div></div></div>
-    ${info}${blocks}${custom}
+      <div class="ttl"><h1>${esc(c.name || 'بدون اسم')}</h1><div class="eyebrow">${Clients.count(c)} سطر · اتعدل ${whenShort(c.updatedAt)}</div></div>
+      <button class="iconbtn plain" aria-label="خيارات العميل" title="خيارات" onclick="A.clientMenu('${c.id}')">${icon('dots',20)}</button></div>
+    ${info}${blocks}${custom}${emptyRow}
     <div class="cacts">
       <button class="iconbtn" onclick="A.clientCustomNew('${c.id}')" aria-label="قسم جديد" title="قسم جديد">${icon('plus',19)}</button>
       <button class="btn" onclick="A.clientCopyFrom('${c.id}')">${icon('folder',16)} استورد قسم</button>
       <button class="iconbtn" onclick="A.clientPdf('${c.id}')" aria-label="نزّل PDF" title="PDF">${icon('download',19)}</button>
     </div>
-    <button class="btn ghost block cdanger" onclick="A.clientDelete('${c.id}')">${icon('trash',16)} امسح العميل</button>
   </div>`;
 }
 
@@ -679,6 +683,15 @@ Object.assign(A, {
       cc.custom = (cc.custom || []).filter(x => x.id !== sid);
       Clients.touch(cc); render(); toast('القسم اتمسح');
     });
+  },
+  clientMenu(id){
+    openSheet(`<div class="sheethead"><div><h3>خيارات العميل</h3></div>
+      <button class="iconbtn plain" aria-label="اقفل" onclick="A.closeSheet()">${icon('close',20)}</button></div>
+      <div class="list">
+        <button class="lrow" onclick="A.closeSheet();A.clientEdit('${id}')"><span class="ico">${icon('edit',18)}</span><span class="grow"><b>عدّل بيانات العميل</b></span></button>
+        <button class="lrow" onclick="A.closeSheet();A.clientPdf('${id}')"><span class="ico">${icon('download',18)}</span><span class="grow"><b>نزّل PDF</b></span></button>
+        <button class="lrow" onclick="A.clientDelete('${id}')"><span class="ico" style="color:var(--danger)">${icon('trash',18)}</span><span class="grow"><b style="color:var(--danger)">امسح العميل</b></span></button>
+      </div>`);
   },
   clientDelete(id){
     const c = Clients.find(id); if (!c) return;

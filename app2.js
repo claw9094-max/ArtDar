@@ -222,12 +222,6 @@ function plannerPrepHTML(p){
           + '<button class="btn tonal block" onclick="A.postRefresh(\'' + p.id + '\')">حدّث البوست للشكل الحالي</button>'
         : '<p class="sub" style="margin:0 0 8px">الصور بتتجهز من الورشة وقت التنزيل، مش نسخة قديمة.</p>')
     + '<button class="btn primary block" style="margin-top:8px" onclick="A.postDownload(\'' + p.id + '\')">' + icon('download',16) + ' نزّل ' + (vids.length && vids.length === items.length ? 'الفيديو' : 'الصور') + '</button>'
-    + '<div class="row" style="gap:8px;margin-top:8px">'
-      + '<button class="btn tonal grow" onclick="A.postCopy(\'' + p.id + '\',\'captionAr\')">انسخ الكابشن</button>'
-      + '<button class="btn tonal grow" onclick="A.postCopy(\'' + p.id + '\',\'tags\')">انسخ الهاشتاجات</button>'
-    + '</div>'
-    + '<button class="btn ghost block" style="margin-top:8px" onclick="A.postPosted(\'' + p.id + '\')">تم النشر — ثبّت النسخة اللي اتنشرت</button>'
-    + (p.frozen && p.frozen.length ? '<p class="hint" style="margin:8px 2px 0">متثبتة: ' + p.frozen.length + ' ملف على الدرايف</p>' : '')
     + '</div>';
 }
 function copyText(t){
@@ -962,6 +956,7 @@ const A = {
     });
   },
   driveDisconnect(){ Drive.disconnect(); },
+  driveDisconnectAsk(){ confirmSheet('تفصل الدرايف؟', 'الجهاز ده هيبطل يرفع وينزّل من درايف حسابك لحد ما تربطه تاني. شغلك اللي على الدرايف مش هيتمسح.', 'افصل', () => Drive.disconnect()); },
   async driveRetry(pid, mid){
     const p = findProject(pid); if (!p) return;
     const m = p.media.find(x => x.id === mid); if (!m) return;
@@ -1022,7 +1017,35 @@ const A = {
     draft.updatedAt = Date.now();
     if (id === 'new') { draft.id = uid('t-'); draft.createdAt = draft.createdAt || Date.now(); DB.posts.push(draft); }
     else { const i = DB.posts.findIndex(p => p.id === id); if (i > -1) DB.posts[i] = draft; }
+    /* «اتنشر» is the one place he says a post went out: the pictures that were posted get
+       pinned on Drive right after the save, instead of a second «تم النشر» button */
+    const pinId = (draft.status === 'published' && draft.carouselId && !(draft.frozen && draft.frozen.length)) ? draft.id : '';
     draft = null; save(); toast('اتحفظ'); location.hash = '#/plan';
+    if (pinId) setTimeout(() => { Promise.resolve(A.postPosted(pinId)).catch(() => toast('ما قدرتش أثبّت الصور اللي اتنشرت — جرّب تاني من البوست')); }, 400);
+  },
+  copySheet(){
+    if (!draft) return;
+    const row = (fn, label, v) => `<button class="lrow" onclick="A.closeSheet();${fn}"${v ? '' : ' disabled style="opacity:.45"'}>
+        <span class="ico">${icon('copy',18)}</span><span class="grow"><b class="ell">${esc(label)}</b></span></button>`;
+    openSheet(`<div class="sheethead"><div><h3>انسخ</h3></div>
+      <button class="iconbtn plain" aria-label="اقفل" onclick="A.closeSheet()">${icon('close',20)}</button></div>
+      <div class="list">
+        ${row('A.copyAll()', 'الكل مع بعض (الكابشن والهاشتاجات)', draft.captionAr || draft.captionEn || draft.tags)}
+        ${row("A.copyCaption('ar')", 'الكابشن العربي', draft.captionAr)}
+        ${row("A.copyCaption('en')", 'الكابشن الإنجليزي', draft.captionEn)}
+        ${row("A.copyCaption('tags')", 'الهاشتاجات', draft.tags)}
+      </div>`);
+  },
+  postMenu(id){
+    const p = findPost(id); if (!p) return;
+    const n = (p.prev && p.prev.length) || 0;
+    openSheet(`<div class="sheethead"><div><h3>خيارات البوست</h3><p class="hint" style="margin-top:6px">${esc(p.title || 'بوست')}</p></div>
+      <button class="iconbtn plain" aria-label="اقفل" onclick="A.closeSheet()">${icon('close',20)}</button></div>
+      <div class="list">
+        <button class="lrow" onclick="A.closeSheet();A.copySheet()"><span class="ico">${icon('copy',18)}</span><span class="grow"><b>انسخ الكابشن أو الهاشتاجات</b></span></button>
+        ${n ? `<button class="lrow" onclick="A.prevSheet('post','${p.id}')"><span class="ico">${icon('reset',18)}</span><span class="grow"><b>النسخ السابقة</b><small>${n} نسخة</small></span></button>` : ''}
+        <button class="lrow" onclick="A.deletePost('${p.id}')"><span class="ico" style="color:var(--danger)">${icon('trash',18)}</span><span class="grow"><b style="color:var(--danger)">امسح البوست</b></span></button>
+      </div>`);
   },
   deletePost(id){
     confirmSheet('مسح البوست', 'هيتشال من الجدول نهائي.', 'امسح', () => {
@@ -1096,7 +1119,7 @@ const A = {
       }
       p.frozen = frozen;
     }
-    p.frozenAt = Date.now(); p.status = 'posted'; p.recipeHash = Studio.recipeHash(c); p.updatedAt = Date.now();
+    p.frozenAt = Date.now(); p.status = 'published'; p.recipeHash = Studio.recipeHash(c); p.updatedAt = Date.now();
     save(); render(); toast('اتثبتت النسخة اللي اتنشرت — ' + p.frozen.length);
   },
   /* planner */
@@ -3051,7 +3074,7 @@ function render(){
     curRoute = hash;
     v0.classList.remove('route');
     if (hash.startsWith('/studio')) requestAnimationFrame(() => { try { studioDrawPreviews(); } catch(e){} });
-    if (hash.startsWith('/plan') || hash.startsWith('/board') || hash.startsWith('/post/')) setTimeout(() => { try { fillPostPreviews(); } catch(e){} try { hydratePostViewer(); } catch(e){} }, 60);
+    if (hash.startsWith('/plan') || hash.startsWith('/board') || hash.startsWith('/post/') || hash.startsWith('/p/')) setTimeout(() => { try { fillPostPreviews(); } catch(e){} try { hydratePostViewer(); } catch(e){} }, 60);
     if (changed) animateView(v0, prevPath, hash);
     try { navPaint(); } catch(e){}
     requestAnimationFrame(() => { if (v0) v0.scrollTop = y; });
@@ -3085,7 +3108,7 @@ function render(){
   try { if (typeof _snapListPaint === 'function') _snapListPaint(); } catch(e){}
   routeCache.delete(hash);
   if (hash.startsWith('/studio')) requestAnimationFrame(() => { try { studioDrawPreviews(); } catch(e){} });
-  if (hash.startsWith('/plan') || hash.startsWith('/board') || hash.startsWith('/post/')) setTimeout(() => { try { fillPostPreviews(); } catch(e){} try { hydratePostViewer(); } catch(e){} }, 60);
+  if (hash.startsWith('/plan') || hash.startsWith('/board') || hash.startsWith('/post/') || hash.startsWith('/p/')) setTimeout(() => { try { fillPostPreviews(); } catch(e){} try { hydratePostViewer(); } catch(e){} }, 60);
   /* the install hint sits exactly where the post screen's save bar lives */
   if (hash.startsWith('/post/') && window.__removePill) { try { window.__removePill(); } catch(e){} }
   v.classList.remove('route');

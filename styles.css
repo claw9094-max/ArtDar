@@ -709,3 +709,33 @@ html[data-pal="gold"] #instpill .instgo{box-shadow:0 6px 16px rgba(21,21,15,.16)
 html[data-pal="gold"] .seg button.on svg,html[data-pal="gold"] .tab.on svg,
 html[data-pal="gold"] .nav .tab.gear.on svg,html[data-pal="gold"] .sect.on .si svg{color:var(--gold-ink)}
 html[data-pal="gold"] .seg.seg4 button.lead.on span{border-bottom-color:var(--gold-ink)}
+
+/* ---------- UX pass (Dec 2026) ---------- */
+/* a slim brand row: logo, name and help on one line, so the page starts higher up */
+.brand{padding:9px 12px;gap:10px}
+.brand .logo{width:36px;height:36px;border-radius:12px}
+.brand h1{font-size:18px}
+.brand p{display:none}
+.brand .side .iconbtn{width:38px;height:38px}
+/* Settings is a fifth labelled tab like the others */
+.nav .tab.gear{display:none}
+/* the plain bar of small actions: three-dot menu at the top of a sub-screen */
+.menu-list{display:flex;flex-direction:column;gap:8px}
+.danger-zone{margin-top:22px}
+.danger-zone .eyebrow{color:var(--danger)}
+/* a collapsible group in the post editor */
+details.fold{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:0 14px;margin-top:12px}
+details.fold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;
+  min-height:52px;font-weight:700;font-size:15px}
+details.fold>summary::-webkit-details-marker{display:none}
+details.fold>summary::after{content:'';width:9px;height:9px;border-inline-end:2px solid var(--ink3);border-bottom:2px solid var(--ink3);
+  transform:rotate(45deg);margin-top:-4px;transition:transform .2s}
+details.fold[open]>summary::after{transform:rotate(225deg);margin-top:4px}
+details.fold>.foldin{padding-bottom:14px}
+/* the empty client sections as one row of small chips */
+.emptysects{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.emptysects button{display:inline-flex;align-items:center;gap:5px;height:38px;padding:0 13px;border-radius:999px;
+  background:var(--surface);border:1px dashed var(--line);color:var(--ink2);font:inherit;font-size:13px}
+/* studio: step numbers on the section heads */
+.stepn{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--olive-soft);
+  color:var(--olive-dp);font-size:12.5px;font-weight:700;margin-inline-end:8px;vertical-align:2px}

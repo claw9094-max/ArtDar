@@ -60,6 +60,7 @@ const ICONS = {
   eye:'<path d="M2.6 12S6.2 5.6 12 5.6 21.4 12 21.4 12 17.8 18.4 12 18.4 2.6 12 2.6 12z"/><circle cx="12" cy="12" r="2.9"/>',
   help:'<circle cx="12" cy="12" r="8.6"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.6 2.4c-.8.4-1.2 1-1.2 1.8v.4"/><circle cx="12" cy="17.2" r=".9" fill="currentColor" stroke="none"/>',
   close:'<path d="M6 6l12 12M18 6L6 18"/>',
+  logout:'<path d="M14 4.5h3.5a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H14"/><path d="M10 8l-4 4 4 4M6 12h9.5"/>',
   sparkle:'<path d="M12 3.6l1.9 5.3 5.3 1.9-5.3 1.9L12 18l-1.9-5.3L4.8 10.8l5.3-1.9z"/>',
   edit:'<path d="M4.5 19.5h4L19 9a2.1 2.1 0 0 0-3-3L5.5 16.5z"/><path d="M14.5 6.5l3 3"/>',
   upload:'<path d="M12 16V5M7.5 9.5 12 5l4.5 4.5"/><path d="M4.5 15v3.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V15"/>',
@@ -425,15 +426,13 @@ function nav(){
   const five = (typeof Clients !== 'undefined');
   const t = (id, href, ic, label) =>
     `<a class="tab ${tab===id?'on':''}" data-tab="${id}" href="${href}"${tab===id?' aria-current="page"':''}>${icon(ic,19)}<span>${label}</span></a>`;
-  /* his 03:22 note: four working tabs keep their space and their labels, and Settings is not a
-     fifth equal tab but a small round gear set apart at the end. */
-  const gear = `<a class="tab gear ${tab==='settings'?'on':''}" data-tab="settings" href="#/settings" aria-label="الإعدادات" title="الإعدادات"${tab==='settings'?' aria-current="page"':''}>${icon('settings',18)}</a>`;
+  /* Settings is a fifth labelled tab: an unlabelled gear read as a different, unclear thing */
   return `<nav class="nav${five?' five':''}"><div class="navin">
     ${t('projects','#/','folder','المشاريع')}
     ${t('studio','#/studio','layers','الورشة')}
     ${t('plan','#/plan','calendar','الجدول')}
     ${(typeof Clients !== 'undefined') ? t('clients','#/clients','pin','ملف العملاء') : ''}
-    ${gear}
+    ${t('settings','#/settings','settings','الإعدادات')}
   </div></nav>`;
 }
 /* The tab bar lives on <body>, outside #view, and is built once. A route change puts a
@@ -668,10 +667,10 @@ function viewProjects(){
         <span style="position:absolute;inset-inline-start:15px;top:15px;color:var(--ink3)">${icon('search',19)}</span>
         <input id="pq" placeholder="دور على مشروع بالاسم" value="${esc(pQuery)}" oninput="A.searchProjects(this.value)" style="padding-inline-start:48px">
       </div>
-      <div class="chips" style="margin-top:12px">
+      ${(new Set(DB.projects.map(p => pStatus(p.status).id)).size > 1 || pFilter !== 'all') ? `<div class="chips" style="margin-top:12px">
         <button class="chip ${pFilter==='all'?'on':''}" onclick="A.filterProjects('all')">الكل ${DB.projects.length}</button>
         ${P_STATUS.map(s => { const c = DB.projects.filter(p=>pStatus(p.status).id===s.id).length; return (c || pFilter === s.id) ? `<button class="chip ${pFilter===s.id?'on':''}" onclick="A.filterProjects('${s.id}')">${esc(s.label)} ${c}</button>` : ''; }).join('')}
-      </div>
+      </div>` : ''}
       `}
       ${n ? `<div id="plist" style="margin-top:14px">${projectsListHTML()}</div>` : ''}
     </div>
@@ -772,7 +771,7 @@ function viewProject(id){
   try { if (typeof Drive !== 'undefined' && Drive.connected() && (p.media || []).some(x => x && x.driveId && !x.thumbLink && isImage(x))) { setTimeout(() => { Drive.fetchThumbs(24).catch(() => {}); }, 120); } } catch(e){}
   const coverBig = coverBigSrc(p);
   if (plans.length) setTimeout(() => { try { fillPlanPosters(); } catch(e){} }, 60);
-  return `${brandHead()}${topbar(p.name, 'مشروع', { back:'#/', actions:
+  return `${topbar(p.name, 'مشروع', { back:'#/', actions:
       `<button class="iconbtn" onclick="A.editProjectSheet('${p.id}')" aria-label="تعديل">${icon('edit')}</button>` })}
   <div class="pad">
     <div class="section" style="margin-top:14px">
@@ -785,14 +784,10 @@ function viewProject(id){
           ${p.client ? `<div class="row" style="gap:8px;margin-bottom:6px"><span style="color:var(--olive-dp)">${icon('folder',17)}</span><span style="font-size:13.5px">${esc(p.client)}</span></div>` : ''}
           ${p.address ? `<div class="row" style="gap:8px"><span style="color:var(--olive-dp)">${icon('pin',17)}</span><span style="font-size:13px;color:var(--ink2)">${esc(p.address)}</span></div>` : ''}
           ${!p.client && !p.address ? `<p class="hint" style="margin:0">ضيف اسم العميل والعنوان من زر التعديل فوق.</p>` : ''}
+          <div class="seg" style="margin-top:12px" aria-label="مرحلة المشروع">
+            ${P_STATUS.map(s => `<button class="${p.status===s.id?'on':''}" onclick="A.setProjectStatus('${p.id}','${s.id}')">${esc(s.label)}</button>`).join('')}
+          </div>
         </div>
-      </div>
-    </div>
-
-    <div class="section">
-      <div class="eyebrow" style="margin-bottom:10px">حالة المشروع</div>
-      <div class="seg">
-        ${P_STATUS.map(s => `<button class="${p.status===s.id?'on':''}" onclick="A.setProjectStatus('${p.id}','${s.id}')">${esc(s.label)}</button>`).join('')}
       </div>
     </div>
 
@@ -944,7 +939,7 @@ function postCarousel(p){ return (DB.carousels || []).find(x => x.id === ((p && 
 function postPreviewHTML(p, big){
   const c = postCarousel(p);
   const h = big ? 262 : 62;
-  const box = `height:${h}px;aspect-ratio:${postAspect(p)};border-radius:${big ? 16 : 10}px;overflow:hidden;flex:none;position:relative;background:#161616;display:block`;
+  const box = `height:${h}px;width:auto;aspect-ratio:${postAspect(p)};border-radius:${big ? 16 : 10}px;overflow:hidden;flex:none;position:relative;background:#161616;display:block`;
   /* a post with no workshop behind it says so, instead of a black square with a glyph */
   if (!c) return `<span style="${box};background:var(--surface2,#ecece4);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#9a9a8e;text-align:center;padding:4px">${icon('image', big ? 18 : 13)}<b style="font-size:9px;font-weight:600;line-height:1.35">من غير ورشة</b></span>`;
   const items = c.items || [];
@@ -1156,12 +1151,14 @@ function viewPost(id){
   const d0 = new Date(); const d1 = new Date(); d1.setDate(d1.getDate()+1); const d2 = new Date(); d2.setDate(d2.getDate()+2);
   const quick = [{d:iso(d0),l:'النهاردة'},{d:iso(d1),l:'بكرة'},{d:iso(d2),l:'بعد بكرة'}];
 
-  /* the old-version pill used to sit at the top of this screen; it is a quiet icon in the top
-     bar now, and only when there really are old versions to look at */
-  const prevBtn = (!isNew && p.prev && p.prev.length)
-    ? `<button class="iconbtn plain" onclick="A.prevSheet('post','${p.id}')" aria-label="النسخ السابقة" title="النسخ السابقة (${p.prev.length})">${icon('reset')}</button>` : '';
+  /* the rarely used actions (old versions, delete) live behind one «⋯» in the top bar, so the
+     red delete is never one slip away from «حفظ» */
+  const menuBtn = !isNew
+    ? `<button class="iconbtn plain" onclick="A.postMenu('${p.id}')" aria-label="خيارات البوست" title="خيارات">${icon('dots',20)}</button>` : '';
+  const fold = (k) => (window._postFold && window._postFold[k]) ? ' open' : '';
+  const capState = [p.captionAr && 'عربي', p.captionEn && 'English', p.tags && 'هاشتاجات'].filter(Boolean).join(' · ');
   return `${topbar(isNew ? 'بوست جديد' : 'تعديل بوست', 'الجدول', { back:'#/plan', actions:
-      prevBtn + `<button class="iconbtn" onclick="A.previewPost()" aria-label="معاينة">${icon('eye')}</button>` })}
+      `<button class="iconbtn" onclick="A.previewPost()" aria-label="معاينة">${icon('eye')}</button>` + menuBtn })}
   <div class="pad">
     <div class="section" style="margin-top:16px">
 
@@ -1181,6 +1178,8 @@ function viewPost(id){
       </div>
       <div class="field"><label>المرحلة</label>
         <div class="seg wrap">${boardColumns().map(s => `<button class="${String(p.status||'')===s.id?'on':''}" onclick="A.edit('status','${s.id}',true)">${esc(s.label)}</button>`).join('')}</div>
+        ${(p.carouselId && String(p.status||'') === 'published' && !(p.frozen && p.frozen.length)) ? `<p class="hint" style="margin:8px 2px 0">لما تحفظ، الصور اللي اتنشرت هتتثبت على الدرايف عشان تفضل زي ما هي.</p>` : ''}
+        ${(p.frozen && p.frozen.length) ? `<p class="hint" style="margin:8px 2px 0">النسخة اللي اتنشرت متثبتة: ${p.frozen.length} ملف على الدرايف</p>` : ''}
       </div>
     </div>
 
@@ -1192,27 +1191,32 @@ function viewPost(id){
       </div>
     </div>
 
-    <div class="section">
-      <div class="sechead">
-        <div><h2 class="h2">الكابشن</h2><p class="sub">«اقترح» يبني مسودة من بيانات المشروع</p></div>
-        <div class="row" style="gap:6px">
-          <button class="btn sm tonal" onclick="A.suggest()">${icon('sparkle',15)} اقترح</button>
-          <button class="iconbtn plain" aria-label="انسخ الكابشن والهاشتاجات" title="انسخ الكل" onclick="A.copyAll()">${icon('copy',17)}</button>
+    <details class="fold"${fold('cap')} ontoggle="(window._postFold=window._postFold||{}).cap=this.open">
+      <summary><span>الكابشن والهاشتاجات <small class="muted" style="font-weight:500">${esc(capState || 'فاضي')}</small></span></summary>
+      <div class="foldin">
+        <div class="row" style="gap:6px;margin-bottom:10px">
+          <button class="btn sm tonal" onclick="A.suggest()">${icon('sparkle',15)} اقترح من بيانات المشروع</button>
+          <button class="btn sm tonal" onclick="A.copySheet()">${icon('copy',15)} انسخ</button>
+        </div>
+        <div class="field"><label>عربي</label>
+          <textarea id="car" oninput="A.edit('captionAr',this.value)" placeholder="اكتب الكابشن العربي…">${esc(p.captionAr)}</textarea>
+        </div>
+        <div class="field"><label>English</label>
+          <textarea id="cen" oninput="A.edit('captionEn',this.value)" placeholder="English caption…" style="direction:ltr;text-align:left">${esc(p.captionEn)}</textarea>
+        </div>
+        <div class="field" style="margin-bottom:0"><label>هاشتاجات</label>
+          <input id="ptg" value="${esc(p.tags)}" placeholder="#تصميم_داخلي #ArtDar" oninput="A.edit('tags',this.value)">
         </div>
       </div>
-      <div class="field"><label>عربي</label>
-        <textarea id="car" oninput="A.edit('captionAr',this.value)" placeholder="اكتب الكابشن العربي…">${esc(p.captionAr)}</textarea>
+    </details>
+    <details class="fold"${fold('notes') || (p.notes ? ' open' : '')} ontoggle="(window._postFold=window._postFold||{}).notes=this.open">
+      <summary><span>ملاحظات${p.notes ? '' : ' <small class="muted" style="font-weight:500">فاضي</small>'}</span></summary>
+      <div class="foldin">
+        <div class="field" style="margin-bottom:0">
+          <input value="${esc(p.notes)}" placeholder="مثال: محتاج أصور السلم تاني" oninput="A.edit('notes',this.value)">
+        </div>
       </div>
-      <div class="field"><label>English</label>
-        <textarea id="cen" oninput="A.edit('captionEn',this.value)" placeholder="English caption…" style="direction:ltr;text-align:left">${esc(p.captionEn)}</textarea>
-      </div>
-      <div class="field"><label>هاشتاجات</label>
-        <input id="ptg" value="${esc(p.tags)}" placeholder="#تصميم_داخلي #ArtDar" oninput="A.edit('tags',this.value)">
-      </div>
-      <div class="field"><label>ملاحظات</label>
-        <input value="${esc(p.notes)}" placeholder="مثال: محتاج أصور السلم تاني" oninput="A.edit('notes',this.value)">
-      </div>
-    </div>
+    </details>
 
     ${proj ? `<div class="section">
       <button class="card cardpad row" style="gap:12px" onclick="A.openProject('${proj.id}')">
@@ -1226,7 +1230,6 @@ function viewPost(id){
   </div>
   <div class="savebar" id="savebar"><div class="sbin">
     <button class="btn primary grow" onclick="A.savePost('${isNew?'new':p.id}')">${isNew ? 'احفظ البوست' : 'حفظ التعديل'}</button>
-    ${!isNew ? `<button class="btn danger" aria-label="حذف البوست" title="حذف البوست" onclick="A.deletePost('${p.id}')">${icon('trash',18)}</button>` : ''}
   </div></div>`;
 }
 
@@ -1276,7 +1279,7 @@ function viewAccount(){
   const total = allMedia.length;
   const up = Math.min(total, allMedia.filter(m => m && m.driveId).length);
   const errs = allMedia.filter(m => m && m.driveState === 'error').length;
-  return `${topbar('حسابك', 'ACCOUNT', { back:'#/settings' })}
+  return `${topbar('حسابك', 'الإعدادات', { back:'#/settings' })}
   <div class="pad">
     ${Sync.cardHTML()}
     <div class="section" style="margin-top:14px">
@@ -1304,13 +1307,27 @@ function viewAccount(){
         ${on && !canWriteDrive ? `<div class="card" style="margin-top:14px;background:var(--surface2);border-color:var(--line);padding:13px 14px">
                 <span style="font-size:12.5px;line-height:1.85;color:var(--ink2)">المزامنة متوقفة مؤقتًا على الجهاز ده. اللي بتعمله متسجل على الجهاز ده، ومش بيظهر على الأجهزة التانية غير لما المزامنة ترجع.</span></div>`
           : on
-          ? `<button class="btn tonal block" style="margin-top:14px" onclick="A.driveDisconnect()">${icon('link',17)} افصل الدرايف</button>`
+          ? ''
           : (ready
             ? `<button class="btn primary block" style="margin-top:14px" onclick="A.driveConnect()">${icon('cloud',17)} اربط الدرايف بجوجل</button>`
             : `<div class="card" style="margin-top:14px;background:var(--olive-soft);border-color:var(--olive-line);padding:13px 14px">
                 <span style="font-size:12.5px;line-height:1.85;color:var(--olive-dp)">الربط جاهز في التطبيق، وناقص خطوة واحدة من ناحية جوجل: معرّف التطبيق (Client ID). أول ما يتحط، الزرار ده يشتغل.</span></div>`)}
       </div>
     </div>
+
+    <div class="section">
+      <div class="list">
+        ${(typeof Session !== 'undefined' && Session.signedIn()) ? `<button class="lrow" onclick="A.signOut()"><span class="ico">${icon('logout',20)}</span>
+          <span class="grow"><b>خروج</b><small>شغلك بيفضل على الجهاز ده، ومش بيتمسح لما تخرج</small></span><span class="chev">${icon('fwd',18)}</span></button>` : ''}
+      </div>
+    </div>
+    <div class="section" style="margin-top:18px">
+      <div class="eyebrow" style="margin-bottom:8px">الاتصال والصور</div>
+      <button class="lrow" onclick="A.toggleDiag()"><span class="ico">${icon('cloud',20)}</span>
+        <span class="grow"><b>${connProblem() ? 'فيه مشكلة في الاتصال' : 'الاتصال تمام'}</b><small>${connProblem() ? 'الصور ممكن متظهرش لحد ما النت يرجع — دوس تشوف التفاصيل' : 'الصور بتوصل من درايف حسابك'}</small></span><span class="chev">${icon('fwd',18)}</span></button>
+      ${diagOpen ? `<p class="hint" id="diagline" style="line-height:1.9;margin-top:8px">الإصدار ${_buildStamp ? esc(_buildStamp) : '—'} · مشاريع ${_diag('projects')} · ظهر منها ${_diag('painted')} · من غير صورة ${_diag('noCover')} · مرفقات المشاريع ${_diag('records')} · مرفقات البلانر ${_diag('plannerRecs')} · عليها Drive ${_diag('withDrive')} · عليها سيرفر ${_diag('withServer')} · عليها معرّف صورة ${_diag('withThumbId')} · موجود على الجهاز ${_diag('thumbBlobs')} · طلبات فشلت ${_diag('mediaFails')} · آخر طلب ${_diag('lastMedia')}</p>` : ''}
+    </div>
+
 
     <div class="section">
       <div class="sechead"><span class="eyebrow">إيه اللي بيروح الدرايف</span><span class="muted">${up} من ${total}</span></div>
@@ -1328,6 +1345,9 @@ function viewAccount(){
         <p class="hint" style="margin:0">تسجيل الدخول بيحصل على صفحة جوجل نفسها، والتطبيق مش بيشوف كلمة السر ولا بيخزنها. التطبيق بيشوف بس الملفات اللي هو رفعها بنفسه، مش باقي الدرايف.</p>
       </div>
     </div>
+    ${on && canWriteDrive ? `<div class="section danger-zone">
+      <button class="btn ghost block" style="color:var(--danger);border-color:var(--dangerline)" onclick="A.driveDisconnectAsk()">${icon('link',17)} افصل الدرايف من الجهاز ده</button>
+    </div>` : ''}
     <div style="height:8px"></div>
   </div>`;
 }
@@ -1440,16 +1460,7 @@ function viewSettings(){
       <div class="list">
         <button class="lrow" onclick="A.go('#/account')"><span class="ico">${icon('cloud',20)}</span>
           <span class="grow"><b>حسابك</b><small>${DB.drive && DB.drive.connected ? ('داخل' + (DB.drive.account ? ' · ' + esc(DB.drive.account) : '')) : 'مش داخل · الدخول بيعرّف التطبيق عليك'}</small></span><span class="chev">${icon('fwd',18)}</span></button>
-        ${(typeof Session !== 'undefined' && Session.signedIn()) ? `<button class="lrow" onclick="A.signOut()"><span class="ico">${icon('reset',20)}</span>
-          <span class="grow"><b>خروج</b><small>شغلك بيفضل على الجهاز ده، ومش بيتمسح لما تخرج</small></span><span class="chev">${icon('fwd',18)}</span></button>` : ''}
       </div>
-    </div>
-
-    <div class="section" style="margin-top:18px">
-      <div class="eyebrow" style="margin-bottom:8px">الاتصال والصور</div>
-      <button class="lrow" onclick="A.toggleDiag()"><span class="ico">${icon('cloud',20)}</span>
-        <span class="grow"><b>${connProblem() ? 'فيه مشكلة في الاتصال' : 'الاتصال تمام'}</b><small>${connProblem() ? 'الصور ممكن متظهرش لحد ما النت يرجع — دوس تشوف التفاصيل' : 'الصور بتوصل من درايف حسابك'}</small></span><span class="chev">${icon('fwd',18)}</span></button>
-      ${diagOpen ? `<p class="hint" id="diagline" style="line-height:1.9;margin-top:8px">الإصدار ${_buildStamp ? esc(_buildStamp) : '—'} · مشاريع ${_diag('projects')} · ظهر منها ${_diag('painted')} · من غير صورة ${_diag('noCover')} · مرفقات المشاريع ${_diag('records')} · مرفقات البلانر ${_diag('plannerRecs')} · عليها Drive ${_diag('withDrive')} · عليها سيرفر ${_diag('withServer')} · عليها معرّف صورة ${_diag('withThumbId')} · موجود على الجهاز ${_diag('thumbBlobs')} · طلبات فشلت ${_diag('mediaFails')} · آخر طلب ${_diag('lastMedia')}</p>` : ''}
     </div>
 
     <div class="section">
@@ -1473,17 +1484,15 @@ function viewSettings(){
       </div>
     </div>` : ''}
 
+    ${(() => { const n0 = [...(DB.projects || []), ...(DB.posts || []), ...(DB.carousels || [])].reduce((k, r) => k + ((r && r.prev) ? r.prev.length : 0), 0); return n0 ? '' : '<!--'; })()}
     <div class="section">
       <div class="sechead"><span class="eyebrow">المحتوى</span></div>
       <div class="list">
         ${(() => { const n = [...(DB.projects || []), ...(DB.posts || []), ...(DB.carousels || [])].reduce((k, r) => k + ((r && r.prev) ? r.prev.length : 0), 0); return n ? `<button class="lrow" onclick="A.clearAllPrev()"><span class="ico">${icon('reset',20)}</span>
           <span class="grow"><b>نسخ سابقة محفوظة</b><small>${n} نسخة — بيانات مشاريع اتعدلت من جهازين في نفس الوقت. مش صور، ومش واخدة مساحة من الدرايف</small></span><span class="chev">${icon('fwd',18)}</span></button>` : ''; })()}
-        <button class="lrow" onclick="A.wipeEverything()"><span class="ico" style="background:var(--dangerbg);color:var(--danger)">${icon('trash',20)}</span>
-          <span class="grow"><b style="color:var(--danger)">امسح كل حاجة</b><small>المشاريع والبوستات والورشة والعملاء — وملفاتهم تروح سلة الدرايف</small></span><span class="chev">${icon('fwd',18)}</span></button>
-        <button class="lrow" onclick="A.resetAll()"><span class="ico" style="background:var(--dangerbg);color:var(--danger)">${icon('reset',20)}</span>
-          <span class="grow"><b style="color:var(--danger)">ابدأ من الأول</b><small>يمسح كل حاجة من الجهاز ده</small></span><span class="chev">${icon('fwd',18)}</span></button>
       </div>
     </div>
+    ${(() => { const n0 = [...(DB.projects || []), ...(DB.posts || []), ...(DB.carousels || [])].reduce((k, r) => k + ((r && r.prev) ? r.prev.length : 0), 0); return n0 ? '' : '-->'; })()}
 
     <div class="section">
       <div class="card cardpad">
@@ -1494,6 +1503,16 @@ function viewSettings(){
         </div>
         <p class="hint" style="margin-top:14px">شغلك كله محفوظ في درايف ArtDar بتاع حسابك، وهو المكان الوحيد اللي بيتحفظ فيه. الدخول بحسابك بيقول للتطبيق شغل مين ده، مش بيحفظ حاجة على حسابك. الصور اللي بتشوفها هنا نسخ صغيرة محفوظة عند السيرفر عشان تفتح بسرعة، والأصل بجودته الكاملة بيتفتح من الدرايف لما تدوس عليه.</p>
         <p class="hint" style="margin-top:8px;opacity:.7">المتصفح: ${esc(uaLabel())}</p>
+      </div>
+    </div>
+
+    <div class="section danger-zone">
+      <div class="eyebrow" style="margin-bottom:10px">منطقة الخطر</div>
+      <div class="list">
+        <button class="lrow" onclick="A.wipeEverything()"><span class="ico" style="background:var(--dangerbg);color:var(--danger)">${icon('trash',20)}</span>
+          <span class="grow"><b style="color:var(--danger)">امسح كل حاجة</b><small>المشاريع والبوستات والورشة والعملاء — وملفاتهم تروح سلة الدرايف</small></span><span class="chev">${icon('fwd',18)}</span></button>
+        <button class="lrow" onclick="A.resetAll()"><span class="ico" style="background:var(--dangerbg);color:var(--danger)">${icon('reset',20)}</span>
+          <span class="grow"><b style="color:var(--danger)">ابدأ من الأول</b><small>يمسح كل حاجة من الجهاز ده</small></span><span class="chev">${icon('fwd',18)}</span></button>
       </div>
     </div>
     <div style="height:8px"></div>
