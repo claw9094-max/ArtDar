@@ -713,7 +713,8 @@ html[data-pal="gold"] .seg.seg4 button.lead.on span{border-bottom-color:var(--go
 /* ---------- UX pass (Dec 2026) ---------- */
 /* a slim brand row: logo, name and help on one line, so the page starts higher up */
 .brand{padding:9px 12px;gap:10px}
-.brand .logo{width:36px;height:36px;border-radius:12px}
+.brand .logo{width:36px;height:36px;border-radius:12px;flex:0 0 auto;overflow:hidden}
+.brand .brandlogo{width:100%;height:100%;border-radius:inherit}
 .brand h1{font-size:18px}
 .brand p{display:none}
 .brand .side .iconbtn{width:38px;height:38px}
