@@ -1298,7 +1298,7 @@ function viewAccount(){
           <span style="width:48px;height:48px;border-radius:17px;display:grid;place-items:center;flex:0 0 auto;
             background:${on?'var(--olive-soft)':'var(--surface2)'};border:1px solid ${on?'var(--olive-line)':'var(--line)'};color:${on?'var(--olive-dp)':'var(--ink3)'}">${icon('cloud',22)}</span>
           <span class="grow"><b style="font-size:15px">${on ? 'داخل بحسابك' : 'مش داخل'}</b>
-            <small class="muted" style="display:block;margin-top:3px">${on ? esc(d.account || 'الحساب متوصل') : 'الدخول بيعرّف التطبيق إن الشغل ده بتاعك'}</small></span>
+            <small class="muted" style="display:block;margin-top:3px">${on ? ((Session.who().email || d.account) ? '\u2066' + esc(Session.who().email || d.account) + '\u2069' : 'الحساب متوصل') : 'الدخول بيعرّف التطبيق إن الشغل ده بتاعك'}</small></span>
         </div>
         ${on ? `<p class="hint" style="margin:14px 0 0">مجلد التطبيق: ${esc(GD.appFolder)}${d.folderId && !d.mock ? ` · \u2066${esc(String(d.folderId).slice(0,10))}…\u2069` : ''}</p>` : ''}
         ${on && d.quota && d.quota.limit ? (() => {
@@ -1469,7 +1469,7 @@ function viewSettings(){
       <div class="eyebrow" style="margin-bottom:10px">الحساب</div>
       <div class="list">
         <button class="lrow" onclick="A.go('#/account')"><span class="ico">${icon('cloud',20)}</span>
-          <span class="grow"><b>حسابك</b><small>${DB.drive && DB.drive.connected ? ('داخل' + (DB.drive.account ? ' · ' + esc(DB.drive.account) : '')) : 'مش داخل · الدخول بيعرّف التطبيق عليك'}</small></span><span class="chev">${icon('fwd',18)}</span></button>
+          <span class="grow"><b>حسابك</b><small>${DB.drive && DB.drive.connected ? ('داخل' + ((Session.who().email || DB.drive.account) ? ' · \u2066' + esc(Session.who().email || DB.drive.account) + '\u2069' : '')) : 'مش داخل · الدخول بيعرّف التطبيق عليك'}</small></span><span class="chev">${icon('fwd',18)}</span></button>
       </div>
     </div>
 

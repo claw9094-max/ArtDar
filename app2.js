@@ -3351,7 +3351,7 @@ document.addEventListener('DOMContentLoaded', () => {
       else { Session.state = window.__NOGATE ? 'ready' : 'signedout'; render(); }
     } catch(e){}
   }, 30);
-  window.addEventListener('online', () => { try { Up.pump(); } catch(e){} });
+  window.addEventListener('online', () => { try { Up.pump(); } catch(e){} try { if (ApiWrite.lastError) ApiWrite.push().catch(() => {}); } catch(e){} });
   document.addEventListener('visibilitychange', () => { if (!document.hidden){ try { Up.pump(); } catch(e){} } });
 });
 window.A = A;

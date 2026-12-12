@@ -259,7 +259,7 @@ const Studio = {
       try { Orig.put(it.id, f); } catch(e){}
     }
     A.studioRerender();
-    toast('اتضاف ' + arr.length + ' عنصر');
+    toast('اتضاف ' + arr.length + ' للورشة — بيترفع لما تحفظ الكاروسيل');
   },
   addMedia(pid, mid){
     if (this.items.length >= this.MAX){ toast('الحد الأقصى ' + this.MAX + ' صورة في الكاروسيل'); return; }

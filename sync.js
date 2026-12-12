@@ -62,7 +62,7 @@ const ApiRead = {
 window.ApiRead = ApiRead;
 /* asked once, in the background, before any sync round can run. A failure leaves it off,
    which is the state that behaves exactly like tonight. */
-try { ApiRead.boot().then(on => { if (on && typeof Session !== 'undefined' && Session.signedIn() && Session.sid()) { try { if (!FirstPass || !FirstPass.running) Sync.apiPull(); } catch(e) {} } }); } catch(e) {}
+try { ApiRead.boot().then(on => { if (on && typeof Session !== 'undefined' && Session.signedIn() && Session.sid()) { try { if (!FirstPass || !FirstPass.running) Sync.apiPull().then(ok => { if (ok) ApiWrite.push().catch(() => {}); }); } catch(e) {} } }); } catch(e) {}
 // <<< API-READ-HELPER
 // >>> API-READ-MAP
 /* Records from the server, mapped into the same document shape the Drive sync already
@@ -96,7 +96,8 @@ ApiRead.showStrip = function(){
     let el = document.getElementById('api-strip');
     /* the strip is sticky at the top, so the page needs room for it or it covers the header */
     const room = (on) => { try { document.body.classList.toggle('has-apistrip', !!on); } catch(e){} };
-    if (!Sync.apiError){ if (el) el.remove(); room(false); return; }
+    const wErr = (typeof ApiWrite !== 'undefined' && ApiWrite.lastError && (typeof Session === 'undefined' || Session.signedIn())) ? ApiWrite.lastError : '';
+    if (!Sync.apiError && !wErr){ if (el) el.remove(); room(false); return; }
     room(true);
     if (!el){
       el = document.createElement('div');
@@ -105,9 +106,15 @@ ApiRead.showStrip = function(){
       /* laid out by styles.css (#api-strip): fixed above the page, never pushing it down */
       document.body.appendChild(el);
     }
-    el.innerHTML = '<span>تعذر التحميل — اتأكد من النت</span><button id="api-strip-retry" type="button">حاول تاني</button>';
+    el.innerHTML = (Sync.apiError
+        ? '<span>تعذر التحميل — اتأكد من النت</span>'
+        : '<span>تعديلاتك محفوظة على الجهاز ده بس — لسه ما وصلتش للسيرفر</span>')
+      + '<button id="api-strip-retry" type="button">' + (Sync.apiError ? 'حاول تاني' : 'ابعت تاني') + '</button>';
     const b = el.querySelector('#api-strip-retry');
-    if (b) b.onclick = () => { Sync.apiError = ''; ApiRead.showStrip(); try { Sync.run(); } catch(e){} };
+    if (b) b.onclick = () => {
+      if (Sync.apiError){ Sync.apiError = ''; ApiRead.showStrip(); try { Sync.run(); } catch(e){} }
+      else { try { ApiWrite.push().catch(() => {}); } catch(e){} }
+    };
   } catch(e){}
 };
 
@@ -841,7 +848,14 @@ const Sync = {
     try {
     /* the API read comes first: it needs the server session, not a Drive connection, and it
        must not be blocked by the client's own gate or by this device having no Drive */
-    if (ApiRead.on && await Sync.apiPull()) return { ok:true, source:'api' };
+    if (ApiRead.on && await Sync.apiPull()){
+      /* a sync is both ways: what this device holds and the server does not (written while
+         the session was down, or before a reload) goes up here, not only on the next edit */
+      let w = null;
+      try { w = await ApiWrite.push(); } catch(e){}
+      if (w && w.error) return { ok:false, why:'write', apiError: w.error };
+      return { ok:true, source:'api', sent: (w && w.applied) || 0 };
+    }
     if (!sessionAllowsWrite()) return { ok:false, why:'no-session' };
     if (!Sync.ready()) return { ok:false, why:'offline', apiError: Sync.apiError || '' };
     try { await Drive.flushDeletes(); } catch(e){}
@@ -1067,7 +1081,7 @@ Object.assign(A, {
     const r = await Sync.run();
     if (btn){ btn.disabled = false; btn.textContent = 'زامن دلوقتي'; }
     if (!r.ok){
-      toast(r.why === 'conflict' ? 'حد تاني كان بيعدّل في نفس اللحظة — جرب تاني' : 'المزامنة مش راضية تكمل، جرب تاني');
+      toast(r.why === 'conflict' ? 'حد تاني كان بيعدّل في نفس اللحظة — جرب تاني' : r.why === 'write' ? (r.apiError === 'signed_out' ? 'الدخول انتهى — ادخل تاني' : 'تعديلاتك لسه ما وصلتش للسيرفر — هجرب تاني لوحدي') : 'المزامنة مش راضية تكمل، جرب تاني');
       render(); return;
     }
     /* the API pull answers {ok, source:'api'} with no stats: that is a finished sync too */
@@ -1206,15 +1220,24 @@ window.ApiWrite = {
         body: JSON.stringify({ changes })
       });
       const j = await r.json().catch(() => ({}));
-      if (r.status === 401){ try { Session.lost(); } catch(e){} }
+      if (r.status === 401){ this.lastError = ''; try { ApiRead.showStrip(); } catch(e){} try { Session.lost(); } catch(e){} return { error: 'signed_out' }; }
       if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ('http' + r.status));
       for (const c of rawChanges) this._sent.set(c.kind + ':' + c.id, c._fp);
+      const had = !!this.lastError;
       this.lastError = '';
       this.lastOk = Date.now();
+      clearTimeout(this._retry); this._retry = null;
+      if (had){ try { ApiRead.showStrip(); } catch(e){} toast('التعديلات وصلت للسيرفر'); }
       this.lastResult = { applied: j.applied || 0, conflicts: j.conflicts || 0, rejected: j.rejected || 0 };
+      /* a batch is capped at 300 records: the rest go straight after */
+      if (rawChanges.length >= 300) setTimeout(() => { this.push().catch(() => {}); }, 300);
       return this.lastResult;
     } catch (e) {
+      /* saved on this device but not on the server: say so, and keep trying */
       this.lastError = String((e && e.message) || e);
+      try { ApiRead.showStrip(); } catch(e2){}
+      clearTimeout(this._retry);
+      this._retry = setTimeout(() => { this._retry = null; this.push().catch(() => {}); }, 20000);
       return { error: this.lastError };
     } finally {
       this.pending = false;

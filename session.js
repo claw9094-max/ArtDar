@@ -86,9 +86,19 @@ const Session = {
       if (!r.ok) return;
       const j = await r.json().catch(() => null);
       if (j && j.signedIn === false) this.lost();
-      else if (j && j.signedIn && j.sid && j.sid !== this.sid()) this.setSid(j.sid);
+      else if (j && j.signedIn){
+        if (j.sid && j.sid !== this.sid()) this.setSid(j.sid);
+        /* who is signed in, for the settings line: the email is his own, kept on his device */
+        if (j.user && j.user.email){
+          const was = this.who();
+          try { localStorage.setItem('artdar.who', JSON.stringify({ email: j.user.email, name: j.user.name || '' })); } catch(e){}
+          if (was.email !== j.user.email){ try { render(); } catch(e){} }
+        }
+      }
     } catch(e){}
   },
+
+  who(){ try { return JSON.parse(localStorage.getItem('artdar.who') || '{}') || {}; } catch(e){ return {}; } },
 
   /* the server refused this session: drop the stale sid, keep the device copy, show the gate */
   lost(){
@@ -96,6 +106,7 @@ const Session = {
     if (!(this.state === 'ready' || this.state === 'readonly' || this.state === 'expired')) return;
     this._losing = true;
     this.setSid('');
+    try { localStorage.removeItem('artdar.who'); } catch(e){}
     Drive.token = null; Drive.exp = 0;
     try { DB.drive = { connected:false, account:'', folderId:'' }; } catch(e){}
     try { if (typeof Sync !== 'undefined'){ Sync.apiError = ''; } if (typeof ApiRead !== 'undefined') ApiRead.showStrip(); } catch(e){}
@@ -242,6 +253,7 @@ const Session = {
       }
     } catch(e){}
     this.setSid('');
+    try { localStorage.removeItem('artdar.who'); } catch(e){}
     /* the device copy stays. A sign-out must never be the thing that loses a project that
        had not reached the server yet, and the cached media blobs are the only copy of those
        pictures a signed-out device can still show. */
