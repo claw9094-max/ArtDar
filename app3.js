@@ -20,6 +20,7 @@ const Studio = {
     } catch(e){}
     try { studioDrawPreviews(); } catch(e){}
     try { save(); } catch(e){}
+    try { Studio.persist(); } catch(e){}
   },
   get line(){ return (DB.settings && DB.settings.frameLine) || ''; },
   setLine(v){ DB.settings.frameLine = String(v || '').trim(); DB.settings.frameLineAt = Date.now(); save(); this.dropOut('السطر تحت الاسم اتغيّر — جهّز الكاروسيل تاني.'); A.studioRerender(); },
@@ -184,6 +185,7 @@ const Studio = {
       const el = await studioEl(first);
       const w = el && (el.videoWidth || el.naturalWidth || 0);
       const h = el && (el.videoHeight || el.naturalHeight || 0);
+      studioRelease(el);
       if (w && h && (w !== first.w || h !== first.h)){ first.w = w; first.h = h; return first; }
     } catch(e){}
     return null;
@@ -320,7 +322,7 @@ const Studio = {
     const ids = cardsIn().map(c => { const g = c.querySelector('[data-grab]'); return g ? g.getAttribute('data-grab') : ''; }).filter(Boolean);
     const byId = new Map(Studio.items.map(x => [x.id, x]));
     const next = ids.map(id => byId.get(id)).filter(Boolean);
-    if (next.length === Studio.items.length) Studio.items = next;
+    if (next.length === Studio.items.length){ Studio.items = next; try { Studio.persist(); } catch(e){} }
     cardsIn().forEach((c, k) => { const n = c.querySelector('.stnum'); if (n) n.textContent = String(k + 1); });
   };
   document.addEventListener('pointerdown', e => {
@@ -500,6 +502,7 @@ Studio.toPlanner = async function(){
       try {
         const el = await studioEl(it);
         const w = el.videoWidth || it.w || 0, h = el.videoHeight || it.h || 0;
+        studioRelease(el);
         if (w && h){
           const r = w / h, want = 9 / 16;
           if (Math.abs(r - want) / want > 0.04) bad.push(Math.round(r * 1000) / 1000);
@@ -565,6 +568,62 @@ Studio.toPlannerSave = function(){
     createdAt: Date.now(), updatedAt: Date.now(), carouselId: c.id, recipeHash: Studio.recipeHash(c), frozen: [] };
   DB.posts.push(post); save(); closeSheet();
   toast('رح للبلانر — ' + arDate(date));
+};
+
+/* ---------- the workshop survives a reload ----------
+   The set on screen lived in memory only. iPhone Safari reloads a page it has pushed out of
+   memory, and the next visit then opened the last SAVED carousel in its place, which can be
+   another project's pictures: his eight pictures, their order and crops were gone. The set
+   is written to this device on every change and put back first. Phone-picked files are
+   already kept in the device store (Orig) under the item id. */
+const STUDIO_DRAFT = 'artdar.studio.draft';
+Studio.persist = function(){
+  try {
+    const small = v => (typeof v === 'string' && v.length < 20000) ? v : '';
+    const lite = m => m ? { id:m.id, kind:m.kind, label:m.label || '', mime:m.mime || '', driveId:m.driveId || '',
+      src: small(m.src), poster: small(m.poster), dur:m.dur || 0, bytes:m.bytes || 0, localOnly:!!m.localOnly } : null;
+    const items = (Studio.items || []).map(it => ({ id:it.id, kind:it.kind, name:it.name || '', recId:it.recId || '',
+      pid:it.pid || '', bytes:it.bytes || 0, own: !it.m, m: lite(it.m) }));
+    const ids = new Set(items.map(x => x.id));
+    const pick = o => { const r = {}; Object.keys(o || {}).forEach(k => { if (ids.has(k)) r[k] = o[k]; }); return r; };
+    localStorage.setItem(STUDIO_DRAFT, JSON.stringify({ v:1, at:Date.now(), items, mode: pick(Studio.mode), place: pick(Studio.place),
+      ratio:Studio.ratio, fit:!!Studio.fit, format:Studio.format, band:!!Studio.band, frame:Studio.frame, currentId:Studio.currentId || null }));
+  } catch(e){}
+};
+Studio.restoreDraft = function(){
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem(STUDIO_DRAFT) || 'null'); } catch(e){ d = null; }
+  if (!d || !Array.isArray(d.items) || !d.items.length) return false;
+  const live = (pid, mid) => { const p = (DB.projects || []).find(x => x.id === pid); return p && (p.media || []).find(x => x.id === mid); };
+  Studio.items = d.items.map(x => {
+    if (x.own) return { id:x.id, name:x.name, kind:x.kind === 'video' ? 'video' : 'image', url:null, m:null, mId:x.id, bytes:x.bytes || 0 };
+    const m = (x.pid && x.m && live(x.pid, x.m.id)) || x.m || null;
+    const kind = x.kind === 'video' ? 'video' : 'image';
+    const it = { id:x.id, name:x.name, kind, url:null, thumb: m ? (kind === 'video' ? (m.poster || '') : (m.src || '')) : '', m };
+    if (x.pid) it.pid = x.pid;
+    if (x.recId) it.recId = x.recId;
+    return it;
+  });
+  Studio.mode = Object.assign({}, d.mode || {});
+  Studio.place = Object.assign({}, d.place || {});
+  if (d.ratio) Studio.ratio = d.ratio;
+  Studio.fit = !!d.fit;
+  Studio.format = d.format === 'story' ? 'story' : 'carousel';
+  Studio.band = !!d.band;
+  if (d.frame) Studio.frame = d.frame;
+  Studio.currentId = (d.currentId && (DB.carousels || []).some(c => c.id === d.currentId)) ? d.currentId : null;
+  Studio.out = [];
+  /* the phone's own files come back from the device store, then the tiles repaint once */
+  (async () => {
+    let got = 0;
+    for (const it of Studio.items){
+      if (!it.mId || it.url) continue;
+      try { const b = await Orig.get(it.mId); if (b){ it.url = URL.createObjectURL(b); got++; } } catch(e){}
+    }
+    try { hydrateStudioVideos(); } catch(e){}
+    if (got && String(location.hash || '').indexOf('/studio') >= 0){ try { render(); } catch(e){} }
+  })();
+  return true;
 };
 
 Studio.saveAsk = function(){
@@ -713,17 +772,24 @@ A.studioAddPicked = function(inp){
 
 /* resolve a slide source to a loaded drawable */
 async function studioEl(item){
-  let url = item.url;
+  let url = item.url, own = '';
   if (!url && item.m){
-    if (item.m.driveId) url = URL.createObjectURL(await driveBlob(item.m.driveId));
+    if (item.m.driveId) url = own = URL.createObjectURL(await driveBlob(item.m.driveId));
     else {
       const orig = await Orig.get(item.m.id);
-      if (orig) url = URL.createObjectURL(orig);
+      if (orig) url = own = URL.createObjectURL(orig);
       else { url = blobUrlCached(item.m); item.lowRes = true; }
     }
   } else if (!url && item.mId){
     const orig = await Orig.get(item.mId);
-    if (orig) url = URL.createObjectURL(orig);
+    if (orig) url = own = URL.createObjectURL(orig);
+  }
+  if (own){
+    try {
+      const el = item.kind === 'video' ? await videoFrameEl(url) : await imageEl(url);
+      el.__ownUrl = own;
+      return el;
+    } catch(e){ try { URL.revokeObjectURL(own); } catch(_){} throw e; }
   }
   /* a slide with no picture behind it: an empty src never fires load or error, which left
      «بجهّز الكاروسيل» on screen with nothing after it */
@@ -731,6 +797,15 @@ async function studioEl(item){
   if (item.kind === 'video') return await videoFrameEl(url);
   return await imageEl(url);
 }
+/* a decoded phone photo is ~48 MB of memory: let it go as soon as it has been drawn. Eight
+   of them held at once (twice over, with their canvases) is what made iPhone Safari reload
+   the page mid-export and lose the workshop. */
+function studioRelease(el){
+  if (!el) return;
+  try { if (el.__ownUrl){ URL.revokeObjectURL(el.__ownUrl); el.__ownUrl = ''; } } catch(e){}
+  try { if (el.tagName === 'VIDEO'){ el.removeAttribute('src'); el.load(); } else { el.removeAttribute('src'); } } catch(e){}
+}
+function freeCanvas(cv){ try { if (cv){ cv.width = 0; cv.height = 0; } } catch(e){} }
 function imageEl(url){
   return new Promise((res, rej) => {
     if (!url) return rej(new Error('no_source'));
@@ -785,6 +860,7 @@ function trimOf(el){
     cx.imageSmoothingEnabled = false;
     cx.drawImage(el, 0, 0, w, h);
     const d = cx.getImageData(0, 0, w, h).data;
+    freeCanvas(cv);
     const dark = (x, y) => { const i = (y * w + x) * 4; return d[i] <= 18 && d[i+1] <= 18 && d[i+2] <= 18; };
     const rowDark = y => { for (let x = 0; x < w; x++) if (!dark(x, y)) return false; return true; };
     const colDark = x => { for (let y = 0; y < h; y++) if (!dark(x, y)) return false; return true; };
@@ -1116,8 +1192,9 @@ async function studioBuild(){
     const skipped = [];
     for (let i = 0; i < total; i++){
       const it = work[i];
+      let el = null;
       try {
-        const el = await studioEl(it);
+        el = await studioEl(it);
         const tr = trimOf(el);
         const iw = tr ? tr.sw : (el.videoWidth || el.naturalWidth || 0);
         const ih = tr ? tr.sh : (el.videoHeight || el.naturalHeight || 0);
@@ -1125,6 +1202,7 @@ async function studioBuild(){
         dims.push([iw, ih]);
         it.w = iw; it.h = ih; it.bad = false;
       } catch(e){ it.bad = true; skipped.push(it.name || ('صورة ' + (i + 1))); }
+      finally { studioRelease(el); }
     }
     Studio.skipped = skipped;
     /* the chips decide the output, not the biggest picture in the set: a story request must
@@ -1143,7 +1221,8 @@ async function studioBuild(){
       const cv = document.createElement('canvas');
       cv.width = W; cv.height = H;
       const ctx = cv.getContext('2d');
-      studioDraw(ctx, W, H, el, i, total, Studio.placeOf(item), Studio.modeOf(item));
+      try { studioDraw(ctx, W, H, el, i, total, Studio.placeOf(item), Studio.modeOf(item)); }
+      finally { studioRelease(el); }
       let blob = await new Promise(res => cv.toBlob(res, 'image/png'));
       let ext = 'png';
       /* Instagram will not take a photo over its file limit: keep PNG while it fits,
@@ -1152,6 +1231,7 @@ async function studioBuild(){
         const j = await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.96));
         if (j){ blob = j; ext = 'jpg'; }
       }
+      freeCanvas(cv);
       const num = String(i + 1).padStart(2, '0');
       made.push({ blob, url: URL.createObjectURL(blob), name: 'artdar-' + num + '.' + ext, w:W, h:H, bytes:blob ? blob.size : 0, src:[item.w, item.h], fmt:ext });
     }
@@ -1261,7 +1341,8 @@ Studio.exportSlides = async function(){
     const cv = document.createElement('canvas');
     cv.width = W; cv.height = H;
     const ctx = cv.getContext('2d');
-    studioDraw(ctx, W, H, el, i, total, Studio.placeOf(item), Studio.modeOf(item));
+    try { studioDraw(ctx, W, H, el, i, total, Studio.placeOf(item), Studio.modeOf(item)); }
+    finally { studioRelease(el); }
     let blob = await new Promise(res => cv.toBlob(res, 'image/png'));
     let ext = 'png';
     /* Instagram will not take a photo over its file limit: keep PNG while it fits,
@@ -1272,6 +1353,7 @@ Studio.exportSlides = async function(){
     }
     if (!blob) continue;
     const num = String(i + 1).padStart(2, '0');
+    freeCanvas(cv);
     made.push({ blob, url: URL.createObjectURL(blob), name: 'artdar-' + num + '.' + ext, w:W, h:H, bytes:blob.size, fmt:ext, src:[item.w || 0, item.h || 0] });
   }
   if (!made.length) return [];
@@ -1734,9 +1816,10 @@ function viewStudio(){
   /* the workshop used to open empty even with carousels saved, so every visit started with
      «لسه مفيش صور». Open the one he touched last, once per app run, and only when it is empty. */
   const lastSaved = (DB.carousels || []).slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
-  if (!Studio.items.length && lastSaved && !Studio.autoOpened){
-    Studio.autoOpened = true;
-    setTimeout(() => { try { Studio.openSaved(lastSaved.id); } catch(e){} }, 0);
+  if (!Studio.items.length && !Studio.autoOpened){
+    /* what he was working on comes first; the last saved one only when there is nothing */
+    if (Studio.restoreDraft()) Studio.autoOpened = true;
+    else if (lastSaved){ Studio.autoOpened = true; setTimeout(() => { try { Studio.openSaved(lastSaved.id); } catch(e){} }, 0); }
   }
   const [W, H] = Studio.dims();
   const items = Studio.items;
@@ -1888,6 +1971,7 @@ async function studioPreviewSource(item){
       cv.width = Math.round(w * k);
       cv.height = Math.round((el.videoHeight || el.naturalHeight || w) * k);
       cv.getContext('2d').drawImage(el, 0, 0, cv.width, cv.height);
+      studioRelease(el);
       out = cv;
     } else out = el;
   }

@@ -1642,6 +1642,10 @@ async function sweepOrphanBytesInner(){
     if (m.kind === 'plan') live.add('planposter:' + m.id); };
   (DB.projects || []).forEach(p => (p.media || []).forEach(add));
   (DB.carousels || []).forEach(c => (c.items || []).forEach(add));
+  /* the workshop set he is still working on: phone files picked into it are kept under the
+     item id, and the set comes back after a reload, so its bytes are not orphans */
+  try { (Studio.items || []).forEach(it => live.add(it.id)); } catch(e){}
+  try { const d = JSON.parse(localStorage.getItem('artdar.studio.draft') || 'null'); ((d && d.items) || []).forEach(x => live.add(x.id)); } catch(e){}
   /* the planner's own pictures are bytes a record owns as well: the slide drawn for a post,
      keyed by the post and the workshop's fingerprint. Without this the sweep deleted them. */
   (DB.posts || []).forEach(p => {
@@ -3358,7 +3362,7 @@ window.A = A;
 
 /* ---------- الورشة: helpers ---------- */
 A.pdfZoom = function(d){ const i = lbCurrentIndex(); const z = lbZ.get(i) || 1; const sl = lbSlideEl(i); lbSetZoom(i, Math.max(1, Math.min(4, z * (d > 0 ? 1.6 : 1 / 1.6))), null, !!(sl && sl.querySelector('canvas'))); };
-A.studioRerender = function(){ render(); };
+A.studioRerender = function(){ try { Studio.persist(); } catch(e){} render(); };
 A.studioBuild = function(){ return studioBuild(); };
 /* try the pull again from the failure card: the wait has to be able to start over, so the
    flags the skeleton and the card read are cleared first */
