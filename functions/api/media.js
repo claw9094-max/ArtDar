@@ -13,8 +13,21 @@ export async function onRequestPost({ request, env }){
   const me = await currentUser(env, request);
   if (!me) return fail(401, 'sign_in_required');
 
+  /* Two ways in. The normal one is multipart. The second is the file as the raw body with the
+     fields in the query string: some iPhone uploads arrived as a multipart body the runtime
+     could not parse, and the phone retries that way instead of giving up. */
   let form;
-  try { form = await request.formData(); } catch (e) { return fail(400, 'not_multipart'); }
+  const ctype = String(request.headers.get('content-type') || '');
+  if (/^multipart\//i.test(ctype)){
+    try { form = await request.formData(); } catch (e) { return fail(400, 'not_multipart'); }
+  } else {
+    const q = new URL(request.url).searchParams;
+    let buf;
+    try { buf = await request.arrayBuffer(); } catch (e) { return fail(400, 'bad_body'); }
+    const raw = new File([buf], q.get('name') || 'file', { type: ctype.split(';')[0].trim() || 'application/octet-stream' });
+    const fields = { file: raw, id: q.get('id') || '', label: q.get('label') || '', kind: q.get('kind') || '', projectId: q.get('projectId') || '' };
+    form = { get: (k) => (k in fields ? fields[k] : null) };
+  }
   const file = form.get('file');
   if (!file || typeof file === 'string') return fail(400, 'file_required');
   const size = Number(file.size || 0);

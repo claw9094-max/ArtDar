@@ -3,6 +3,16 @@
 /* ---------- original bytes on the device ----------
    The compressed copy is what the app shows; the untouched file is kept here until Drive
    has it, so the carousel can always draw from the real pixels, even offline. */
+/* a Blob whose bytes are really in memory, not a pointer to a file the browser may drop.
+   Very large videos stay as they are: copying them could run the phone out of memory. */
+const OWN_BYTES_MAX = 80 * 1024 * 1024;
+async function ownBytes(blob){
+  if (!blob || !(blob instanceof Blob)) return blob;
+  if ((blob.size || 0) > OWN_BYTES_MAX) return blob;
+  const buf = await blob.arrayBuffer();
+  if ((blob.size || 0) && buf.byteLength !== blob.size) throw new Error('short_read');
+  return new Blob([buf], { type: blob.type || '' });
+}
 const Orig = {
   db: null,
   open(){
@@ -17,6 +27,10 @@ const Orig = {
   },
   async put(id, blob){
     if (!id || !blob) return false;
+    /* iPhone Safari keeps a picked File in IndexedDB as a pointer to its temporary copy, and
+       deletes that copy a while later: the upload then sent a broken body («not_multipart»)
+       and the pictures never left the phone. The bytes themselves are stored instead. */
+    try { blob = await ownBytes(blob); } catch(e){ return false; }
     try {
       const db = await this.open();
       return await new Promise((res, rej) => {
@@ -483,7 +497,7 @@ const A = {
     const p = findProject(pid);
     if (!p || !files.length) return;
     let n = 0;
-    const added = [];
+    const added = [], addedFiles = [];
     for (const f of files){
       const mime = f.type || guessMime(f.name);
       const vid = mime.startsWith('video/');
@@ -526,6 +540,7 @@ const A = {
       p.media = p.media || [];
       p.media.push(m);
       added.push(id);
+      addedFiles.push(f);
       n++;
     }
     p.updatedAt = Date.now();
@@ -535,7 +550,7 @@ const A = {
     /* the file is on the phone; nothing else ever asked for it to be sent.
        Up.add is the only door into the upload queue, so a picture added here
        stayed local for good. */
-    try { if (Drive.connected()) added.forEach(id => Up.add(p.id, id)); } catch(e){}
+    try { if (Drive.connected()) added.forEach((id, i) => Up.add(p.id, id, addedFiles[i])); } catch(e){}
     toast(n ? ('اتضاف ' + n + (n === 1 ? ' مرفق' : ' مرفقات')) : 'مفيش ملفات');
   },
   projectPickCopy(pid){ window.__pickTargetProject = pid; A.studioPick(pid); },
@@ -1951,7 +1966,7 @@ const UPQ = {
 };
 function upText(m){
   if (!m) return '';
-  if (m.driveId) return ' · في الدرايف';
+  if (m.driveId) return m.reduced ? ' · في الدرايف (نسخة 1080 — الأصل ضاع من التليفون)' : ' · في الدرايف';
   if (m.driveState === 'up') return ' · بيرفع ' + Math.max(0, Math.min(100, Math.round(m.drivePct || 0))) + '%';
   if (m.driveState === 'error') return m.driveError === 'no-local-copy' ? ' · الأصل مش على التليفون'
     : m.driveError === 'too_large' ? ' · أكبر من ٩٥ ميجا'
@@ -1975,14 +1990,18 @@ function upPaint(mid){
 const Up = {
   running: false,
   queue: [],
-  add(pid, mid){ if (!sessionAllowsWrite()) return; if (!this.queue.some(x => x.mid === mid)) this.queue.push({ pid, mid }); this.run(); },
+  /* the file he just picked is sent as it is, while it is certainly readable, instead of
+     being read back from the phone's store later */
+  files: new Map(),
+  add(pid, mid, file){ if (!sessionAllowsWrite()) return; if (file) this.files.set(mid, file); if (!this.queue.some(x => x.mid === mid)) this.queue.push({ pid, mid }); this.run(); },
   async run(){
     if (this.running) return;
     this.running = true;
     try {
       while (this.queue.length){
         const job = this.queue.shift();
-        try { await Drive.uploadMedia(job.pid, job.mid); } catch(e){}
+        const f = this.files.get(job.mid); this.files.delete(job.mid);
+        try { await Drive.uploadMedia(job.pid, job.mid, f); } catch(e){}
       }
     } finally { this.running = false; }
   },
@@ -2358,10 +2377,19 @@ const Drive = {
     if (m.driveId) return;
     if (!viaServer && (!Drive.connected() || Drive.mock())) return;
     /* the untouched file lives in Orig until Drive confirms it; that is what gets sent */
-    const blob = file || await Orig.get(m.id) || await FileCache.get(m.id);
-    if (!blob){
-      m.driveState = 'error'; m.driveError = 'no-local-copy';
-      save(); upPaint(m.id); return;
+    let blob = file || await Orig.get(m.id) || await FileCache.get(m.id);
+    /* a picture added on another phone has no copy here, and this phone must not write
+       «error» over the record that phone is still uploading */
+    if (!blob) return;
+    /* a stored copy that can no longer be read (the iPhone dropped the file behind it)
+       falls back to the 1080 px copy made when it was picked, so the picture still reaches
+       every device instead of staying stuck on one */
+    try { blob = await ownBytes(blob); }
+    catch(e){
+      let big = null;
+      try { big = m.thumbId ? await Orig.get('thumbbig:' + m.thumbId) : null; } catch(x){}
+      if (big && big.size){ blob = big; m.reduced = true; }
+      else { m.driveState = 'error'; m.driveError = 'no-local-copy'; save(); upPaint(m.id); return; }
     }
     m.driveState = 'up'; m.drivePct = m.drivePct || 0; delete m.driveError;
     save(); upPaint(m.id);
@@ -2437,8 +2465,16 @@ async function uploadViaServer(p, m, blob){
       if (tb && tb.size && tb.size <= 512 * 1024) fd.append('thumb', tb, 'thumb.jpg');
     }
   } catch(e){}
-  const r = await fetch('/api/media', { method: 'POST', body: fd });
-  const j = await r.json().catch(() => ({}));
+  let r = await fetch('/api/media', { method: 'POST', body: fd });
+  let j = await r.json().catch(() => ({}));
+  /* the multipart body did not survive the trip (seen from iPhone Safari): send the file as
+     the raw body instead, with the fields in the address. The thumbnail is made by the
+     server from Drive in that case. */
+  if (r.status === 400 && j && j.error === 'not_multipart'){
+    const q = new URLSearchParams({ id: (m && m.id) || '', name, label: m.label || 'ملف', kind: m.kind || 'file', projectId: (p && p.id) || '' });
+    r = await fetch('/api/media?' + q.toString(), { method: 'POST', headers: { 'content-type': m.mime || blob.type || 'application/octet-stream' }, body: blob });
+    j = await r.json().catch(() => ({}));
+  }
   if (!r.ok || !j || !j.ok || !j.media || !j.media.id) throw new Error((j && j.error) || ('media_' + r.status));
   return j.media.id;
 }
