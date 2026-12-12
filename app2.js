@@ -1986,6 +1986,50 @@ function upPaint(mid){
   document.querySelectorAll('[data-up="' + mid + '"]').forEach(el => { el.textContent = upText(m); });
 }
 
+/* The bar at the top that says, in words, whether the pictures added on this phone have
+   reached the account yet. Closing the app while it says «بيرفع» is the one way a picture
+   stays on one phone, so it says so until the last one is in. */
+function upBar(){
+  try {
+    const U = (typeof Up !== 'undefined') ? Up : null;
+    if (!U) return;
+    let el = document.getElementById('upbar');
+    const left = U.running ? Math.max(0, U.total - U.sent - U.failed.size) : 0;
+    const failed = U.failed.size;
+    let html = '', cls = '';
+    if (U.running && left > 0){
+      html = `<span>${icon('upload',16)} بيرفع ${left === 1 ? 'صورة' : left + ' صور'} على الدرايف — سيب التطبيق مفتوح لحد ما يخلص</span>`;
+      cls = 'busy';
+    } else if (!U.running && failed){
+      html = `<span>${failed === 1 ? 'صورة' : failed + ' صور'} ما اترفعتش — هتظهر على الجهاز ده بس لحد ما تترفع</span><button type="button" onclick="Up.pump()">جرّب تاني</button>`;
+      cls = 'bad';
+    } else if (!U.running && U.sent && Date.now() - U.doneAt < 4000){
+      html = `<span>${icon('check',16)} ${U.sent === 1 ? 'الصورة اترفعت — ظاهرة' : U.sent + ' صور اترفعوا — ظاهرين'} على كل أجهزتك</span>`;
+      cls = 'ok';
+      setTimeout(upBar, 4100);
+    }
+    if (!html){
+      if (el) el.remove();
+      document.body.classList.remove('has-upbar');
+      return;
+    }
+    if (!el){
+      el = document.createElement('div');
+      el.id = 'upbar';
+      el.setAttribute('role', 'status');
+      el.setAttribute('aria-live', 'polite');
+      document.body.appendChild(el);
+    }
+    el.className = cls;
+    el.innerHTML = html;
+    document.body.classList.add('has-upbar');
+  } catch(e){}
+}
+/* closing the tab mid-upload: the browser asks first */
+window.addEventListener('beforeunload', (e) => {
+  try { if (typeof Up !== 'undefined' && Up.running){ e.preventDefault(); e.returnValue = ''; } } catch(x){}
+});
+
 /* one file at a time: two big uploads at once would starve the phone and the other tabs */
 const Up = {
   running: false,
@@ -1993,17 +2037,31 @@ const Up = {
   /* the file he just picked is sent as it is, while it is certainly readable, instead of
      being read back from the phone's store later */
   files: new Map(),
-  add(pid, mid, file){ if (!sessionAllowsWrite()) return; if (file) this.files.set(mid, file); if (!this.queue.some(x => x.mid === mid)) this.queue.push({ pid, mid }); this.run(); },
+  add(pid, mid, file){ if (!sessionAllowsWrite()) return; if (file) this.files.set(mid, file); if (!this.queue.some(x => x.mid === mid)){ this.queue.push({ pid, mid }); if (this.running){ this.total++; upBar(); } } this.run(); },
+  /* what this phone is sending right now, for the bar at the top: done of total, and the
+     ones that did not make it this round */
+  total: 0, sent: 0, failed: new Set(), doneAt: 0,
   async run(){
     if (this.running) return;
     this.running = true;
+    this.total = this.queue.length; this.sent = 0; this.failed = new Set();
+    upBar();
     try {
       while (this.queue.length){
         const job = this.queue.shift();
         const f = this.files.get(job.mid); this.files.delete(job.mid);
-        try { await Drive.uploadMedia(job.pid, job.mid, f); } catch(e){}
+        let res;
+        try { res = await Drive.uploadMedia(job.pid, job.mid, f); } catch(e){}
+        const p = findProject(job.pid);
+        const m = p && (p.media || []).find(x => x.id === job.mid);
+        if (res === 'nocopy') this.total = Math.max(0, this.total - 1);
+        else if (m && m.driveId) this.sent++;
+        /* a picture this phone has no copy of was never this phone's to send */
+        else if (m && m.driveState === 'error') this.failed.add(job.mid);
+        else this.total = Math.max(0, this.total - 1);
+        upBar();
       }
-    } finally { this.running = false; }
+    } finally { this.running = false; this.doneAt = Date.now(); upBar(); }
   },
   /* anything left half-sent when the app closed, or a session the server still knows */
   pump(){
@@ -2380,7 +2438,7 @@ const Drive = {
     let blob = file || await Orig.get(m.id) || await FileCache.get(m.id);
     /* a picture added on another phone has no copy here, and this phone must not write
        «error» over the record that phone is still uploading */
-    if (!blob) return;
+    if (!blob) return 'nocopy';
     /* a stored copy that can no longer be read (the iPhone dropped the file behind it)
        falls back to the 1080 px copy made when it was picked, so the picture still reaches
        every device instead of staying stuck on one */
