@@ -1235,10 +1235,20 @@ function viewPost(id){
 
 /* the save bar is fixed above the tab bar, so the primary action of a long form is always one
    tap away; it steps out of the way while he is typing so it never sits on the keyboard */
+/* the build id is a unix time: show it as the date it was published */
+function buildDate(b){ const n = Number(b); if (!n || n < 1e9) return String(b); try { return 'تحديث ' + new Date(n * 1000).toLocaleDateString('ar-EG', { day:'numeric', month:'short', year:'numeric' }); } catch(e){ return String(b); } }
+/* only a keyboard that actually took the screen hides it: on a phone with a hardware or
+   floating keyboard (and on a computer) focus alone used to make «احفظ» vanish */
+function kbUp(){ const v = window.visualViewport; return !!(v && v.height < window.innerHeight * 0.78); }
 document.addEventListener('focusin', e => {
   const bar = document.getElementById('savebar');
-  if (bar && e.target && e.target.matches && e.target.matches('input,textarea,select')) bar.classList.add('hide');
+  if (bar && e.target && e.target.matches && e.target.matches('input,textarea,select')) setTimeout(() => { bar.classList.toggle('hide', kbUp()); }, 350);
 });
+try { if (window.visualViewport) window.visualViewport.addEventListener('resize', () => {
+  const bar = document.getElementById('savebar'); if (!bar) return;
+  const a = document.activeElement;
+  bar.classList.toggle('hide', !!(a && a.matches && a.matches('input,textarea,select')) && kbUp());
+}); } catch(e){}
 document.addEventListener('focusout', () => {
   const bar = document.getElementById('savebar');
   if (!bar) return;
@@ -1499,7 +1509,7 @@ function viewSettings(){
         <div class="row" style="gap:13px">
           <img src="${window.ARTDAR_LOGO_SRC || ''}" alt="ArtDar" style="width:48px;height:48px;border-radius:17px;object-fit:cover;display:block;border:1px solid var(--olive-line)">
           <span class="grow"><b style="font-size:15px">ArtDar Robot</b><span class="muted" style="display:block">استوديو محتوى ArtDar</span></span>
-          <span class="muted">v${APP_VERSION}${window.APP_BUILD ? ' · ' + esc(String(window.APP_BUILD)) : ''}</span>
+          <span class="muted">v${APP_VERSION}${window.APP_BUILD ? ' · ' + esc(buildDate(window.APP_BUILD)) : ''}</span>
         </div>
         <p class="hint" style="margin-top:14px">شغلك كله محفوظ في درايف ArtDar بتاع حسابك، وهو المكان الوحيد اللي بيتحفظ فيه. الدخول بحسابك بيقول للتطبيق شغل مين ده، مش بيحفظ حاجة على حسابك. الصور اللي بتشوفها هنا نسخ صغيرة محفوظة عند السيرفر عشان تفتح بسرعة، والأصل بجودته الكاملة بيتفتح من الدرايف لما تدوس عليه.</p>
         <p class="hint" style="margin-top:8px;opacity:.7">المتصفح: ${esc(uaLabel())}</p>

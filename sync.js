@@ -43,11 +43,15 @@ const ApiRead = {
         if (ct.indexOf('application/json') >= 0){
           const j = await r.json();
           if (r.ok) return j;
+          if (r.status === 401){ try { if (typeof Session !== 'undefined') Session.lost(); } catch(e){} throw new Error('signed_out'); }
           last = 'http' + r.status + ':' + ((j && j.error) || '');
         } else {
           last = 'not_json:' + r.status;
         }
-      } catch (e) { last = 'network:' + String((e && e.message) || e); }
+      } catch (e) {
+        if (String((e && e.message) || '') === 'signed_out'){ this.lastError = 'signed_out'; throw e; }
+        last = 'network:' + String((e && e.message) || e);
+      }
       if (attempt === 0) await new Promise(res => setTimeout(res, 400));
     }
     this.lastError = last;
@@ -91,20 +95,17 @@ ApiRead.showStrip = function(){
   try {
     let el = document.getElementById('api-strip');
     /* the strip is sticky at the top, so the page needs room for it or it covers the header */
-    const room = (on) => { try { document.body.style.paddingTop = on ? '46px' : ''; } catch(e){} };
+    const room = (on) => { try { document.body.classList.toggle('has-apistrip', !!on); } catch(e){} };
     if (!Sync.apiError){ if (el) el.remove(); room(false); return; }
     room(true);
     if (!el){
       el = document.createElement('div');
       el.id = 'api-strip';
       el.setAttribute('role','status');
-      el.style.cssText = 'position:sticky;top:0;z-index:60;padding:9px 14px;background:#f7ecec;color:#8d2f2f;'
-        + 'font:600 13.5px/1.5 "IBM Plex Sans Arabic",system-ui,-apple-system,sans-serif;display:flex;gap:10px;'
-        + 'align-items:center;justify-content:space-between;border-radius:0 0 14px 14px;direction:rtl';
+      /* laid out by styles.css (#api-strip): fixed above the page, never pushing it down */
       document.body.appendChild(el);
     }
-    el.innerHTML = '<span>تعذر التحميل — حاول تاني</span><button id="api-strip-retry" '
-      + 'style="border:0;background:#8d2f2f;color:#fff;border-radius:10px;padding:6px 12px;font:inherit;font-weight:600;cursor:pointer">حاول تاني</button>';
+    el.innerHTML = '<span>تعذر التحميل — اتأكد من النت</span><button id="api-strip-retry" type="button">حاول تاني</button>';
     const b = el.querySelector('#api-strip-retry');
     if (b) b.onclick = () => { Sync.apiError = ''; ApiRead.showStrip(); try { Sync.run(); } catch(e){} };
   } catch(e){}
@@ -826,6 +827,8 @@ const Sync = {
       Sync.saveState();
       return true;
     } catch (e){
+      Sync.applying = false;
+      if (String((e && e.message) || '') === 'signed_out'){ Sync.apiError = ''; Sync.apiSource = false; return false; }
       Sync.apiError = String((e && e.message) || e);
       Sync.apiSource = false;
       /* the failure has to reach the screen even when the first paint already happened */
@@ -1203,6 +1206,7 @@ window.ApiWrite = {
         body: JSON.stringify({ changes })
       });
       const j = await r.json().catch(() => ({}));
+      if (r.status === 401){ try { Session.lost(); } catch(e){} }
       if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ('http' + r.status));
       for (const c of rawChanges) this._sent.set(c.kind + ':' + c.id, c._fp);
       this.lastError = '';

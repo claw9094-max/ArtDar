@@ -1994,6 +1994,7 @@ function upBar(){
     const U = (typeof Up !== 'undefined') ? Up : null;
     if (!U) return;
     let el = document.getElementById('upbar');
+    if (typeof Session !== 'undefined' && !Session.signedIn()){ if (el) el.remove(); document.body.classList.remove('has-upbar'); return; }
     const left = U.running ? Math.max(0, U.total - U.sent - U.failed.size) : 0;
     const failed = U.failed.size;
     let html = '', cls = '';
@@ -2048,6 +2049,8 @@ const Up = {
     upBar();
     try {
       while (this.queue.length){
+        /* a session the server ended mid-run: the rest waits for the next sign-in (pump) */
+        if (!sessionAllowsWrite()){ this.queue.length = 0; this.failed.clear(); break; }
         const job = this.queue.shift();
         const f = this.files.get(job.mid); this.files.delete(job.mid);
         let res;
@@ -2533,6 +2536,7 @@ async function uploadViaServer(p, m, blob){
     r = await fetch('/api/media?' + q.toString(), { method: 'POST', headers: { 'content-type': m.mime || blob.type || 'application/octet-stream' }, body: blob });
     j = await r.json().catch(() => ({}));
   }
+  if (r.status === 401){ try { Session.lost(); } catch(e){} throw new Error('signed_out'); }
   if (!r.ok || !j || !j.ok || !j.media || !j.media.id) throw new Error((j && j.error) || ('media_' + r.status));
   return j.media.id;
 }

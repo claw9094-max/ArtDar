@@ -74,6 +74,39 @@ const Session = {
     if (this.sid()) DB.drive = Object.assign({}, DB.drive, { connected:true, at:Date.now() });
     try { save(true); } catch(e){}
     render(); FirstPass.begin();
+    this.verify();
+  },
+
+  /* A stored sid is only a hint: the server may have ended that session (signed out on
+     another device, expired). Ask once in the background; a clear "not signed in" sends the
+     app back to the gate instead of leaving it on screens that can never load. */
+  async verify(){
+    try {
+      const r = await fetch('/api/auth/me', { credentials:'same-origin', cache:'no-store' });
+      if (!r.ok) return;
+      const j = await r.json().catch(() => null);
+      if (j && j.signedIn === false) this.lost();
+      else if (j && j.signedIn && j.sid && j.sid !== this.sid()) this.setSid(j.sid);
+    } catch(e){}
+  },
+
+  /* the server refused this session: drop the stale sid, keep the device copy, show the gate */
+  lost(){
+    if (window.__NOGATE || this._losing) return;
+    if (!(this.state === 'ready' || this.state === 'readonly' || this.state === 'expired')) return;
+    this._losing = true;
+    this.setSid('');
+    Drive.token = null; Drive.exp = 0;
+    try { DB.drive = { connected:false, account:'', folderId:'' }; } catch(e){}
+    try { if (typeof Sync !== 'undefined'){ Sync.apiError = ''; } if (typeof ApiRead !== 'undefined') ApiRead.showStrip(); } catch(e){}
+    try { if (typeof Up !== 'undefined'){ Up.queue.length = 0; Up.failed.clear(); Up.total = 0; Up.sent = 0; } } catch(e){}
+    try { if (typeof A !== 'undefined' && A.closeLightbox && document.body.classList.contains('lbopen')) A.closeLightbox(); } catch(e){}
+    try { if (typeof A !== 'undefined' && A.closeSheet) A.closeSheet(); } catch(e){}
+    this.state = 'signedout';
+    try { render(); } catch(e){}
+    try { if (typeof upBar === 'function') upBar(); } catch(e){}
+    toast('الدخول انتهى — ادخل تاني بحسابك. شغلك اللي على الجهاز زي ما هو');
+    setTimeout(() => { this._losing = false; }, 3000);
   },
 
   /* the one call that yields a usable token */

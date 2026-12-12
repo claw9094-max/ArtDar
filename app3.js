@@ -725,14 +725,19 @@ async function studioEl(item){
     const orig = await Orig.get(item.mId);
     if (orig) url = URL.createObjectURL(orig);
   }
+  /* a slide with no picture behind it: an empty src never fires load or error, which left
+     «بجهّز الكاروسيل» on screen with nothing after it */
+  if (!url) throw new Error('no_source');
   if (item.kind === 'video') return await videoFrameEl(url);
   return await imageEl(url);
 }
 function imageEl(url){
   return new Promise((res, rej) => {
+    if (!url) return rej(new Error('no_source'));
     const i = new Image();
-    i.onload = () => res(i);
-    i.onerror = () => rej(new Error('img'));
+    const tm = setTimeout(() => rej(new Error('img_timeout')), 20000);
+    i.onload = () => { clearTimeout(tm); res(i); };
+    i.onerror = () => { clearTimeout(tm); rej(new Error('img')); };
     i.src = url;
   });
 }
@@ -1148,7 +1153,7 @@ async function studioBuild(){
         if (j){ blob = j; ext = 'jpg'; }
       }
       const num = String(i + 1).padStart(2, '0');
-      made.push({ blob, url: URL.createObjectURL(blob), name: 'artdar-' + num + '.' + ext, w:W, h:H, bytes:blob ? blob.size : 0, src:[dims[i][0], dims[i][1]], fmt:ext });
+      made.push({ blob, url: URL.createObjectURL(blob), name: 'artdar-' + num + '.' + ext, w:W, h:H, bytes:blob ? blob.size : 0, src:[item.w, item.h], fmt:ext });
     }
     Studio.out = made;
     Studio.exporting = false;
@@ -1162,7 +1167,7 @@ async function studioBuild(){
       : '';
     toast((made.length
         ? 'جاهز: ' + made.length + ' صورة · ' + isoNums(OW + '×' + OH)
-        : (clips.length ? 'الفيديو مش بيتحول لصورة — هيروح للبلانر كملف زي ما هو' : 'مفيش صورة اتقرت')) + tail);
+        : (clips.length ? 'الفيديو مش بيتحول لصورة — هيروح للبلانر كملف زي ما هو' : 'مفيش ولا صورة تنفع — السلايدات دي ملهاش صور')) + tail);
   } catch(e){
     /* the old catch swallowed the reason, and a throw before it could leave busy=true for
        the rest of the session: that is what made the button look dead until a reload.
@@ -1173,7 +1178,8 @@ async function studioBuild(){
       ? 'الخدمة مشغولة لحظة · جرّب التصدير تاني بعد ثانية'
       : code
         ? 'مش قادر أقرأ صور من الورشة — افتح الصورة من الجاليري وحددها من تاني، وبعدين دوس «جهّز الكاروسيل»'
-        : 'مش قادر أجهّز: ' + (why || 'حاجة مش معروفة'));
+        : 'حصلت مشكلة وأنا بجهّز الكاروسيل — شيل السلايد اللي من غير صورة وجرّب تاني');
+    try { console.error('studioBuild', e); } catch(_){}
   } finally {
     Studio.exporting = false;
     Studio.busy = false;

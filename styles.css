@@ -749,3 +749,18 @@ details.fold>.foldin{padding-bottom:14px}
 #upbar.ok{background:var(--surface);color:var(--olive-dp)}
 #upbar button{border:0;border-radius:999px;background:var(--danger);color:#fff;min-height:32px;padding:0 13px;font:inherit;font-size:12.5px}
 body.has-upbar .app{padding-top:52px}
+
+/* sync failure strip: fixed like the upload bar, the page makes room inside .app instead of
+   the body growing past the screen (which cut the header and the tab bar). Both bars step
+   aside while a picture is open so the viewer's close button is always reachable. */
+#api-strip{position:fixed;top:calc(8px + env(safe-area-inset-top));left:12px;right:12px;z-index:39;max-width:536px;margin:0 auto;
+  display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 14px;border-radius:16px;direction:rtl;
+  background:var(--dangerbg);color:var(--danger);border:1px solid var(--dangerline);font-size:13px;font-weight:600;line-height:1.5;box-shadow:var(--shadow-sm)}
+#api-strip button{border:0;border-radius:999px;background:var(--danger);color:#fff;min-height:32px;padding:0 13px;font:inherit;font-size:12.5px;cursor:pointer}
+body.has-apistrip .app{padding-top:52px}
+body.has-upbar #api-strip{top:calc(60px + env(safe-area-inset-top))}
+body.has-upbar.has-apistrip .app{padding-top:104px}
+body.lbopen #api-strip,body.lbopen #upbar{display:none}
+#upbar{max-width:536px;margin:0 auto}
+/* the sheet's close button sits at the far edge whatever the title block looks like */
+.sheethead>.iconbtn:last-child{margin-inline-start:auto;flex:none}
