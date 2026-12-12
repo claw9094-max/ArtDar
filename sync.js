@@ -570,8 +570,24 @@ const Sync = {
     const rs = (remoteDoc && remoteDoc.settings) || {};
     if ((rs.updatedAt || 0) > (doc.settings.updatedAt || 0)) doc.settings = { frameLine:rs.frameLine || '', updatedAt:rs.updatedAt || 0 };
     stats.changed = stats.fromRemote + stats.removed + stats.restored + stats.conflicts + stats.remoteWon;
-    /* what both sides now hold becomes the ancestor for the next sync */
-    try { Sync._stampAncestors(doc); } catch(e){}
+    /* The ancestor is what the SERVER holds. A record this device won has not reached the
+       server yet: stamping the merged copy said it had, so a second pull landing before the
+       push (two run on every launch) saw «local unchanged, server changed» and put the old
+       server copy back over the edit. Those keep the server's copy as their ancestor until
+       the server returns the new one; a record the server does not have gets none. */
+    try {
+      const kinds = ['projects', 'posts', 'carousels', 'clients'];
+      const stamp = {};
+      kinds.forEach(k => {
+        const rem = new Map(((remoteDoc && remoteDoc[k]) || []).map(r => [r && r.id, r]));
+        stamp[k] = (doc[k] || []).map(r => {
+          const rr = rem.get(r && r.id);
+          if (!rr) return null;
+          return Sync.same(r, rr) ? r : rr;
+        }).filter(Boolean);
+      });
+      Sync._stampAncestors(stamp);
+    } catch(e){}
     return { doc, stats };
   },
   /* write the merged document back into the local database, keeping device-only bits */

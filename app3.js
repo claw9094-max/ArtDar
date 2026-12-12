@@ -1177,6 +1177,10 @@ async function studioBuild(){
   Studio.exporting = true;
   Studio.stale = '';
   toast('بجهّز الكاروسيل…');
+  /* the button says it is working, and how far: it used to look the same (or greyed out)
+     for the whole export, so it read as dead */
+  const btnSay = (t) => { try { const b = document.getElementById('stbuild'); if (b){ b.textContent = t; b.classList.add('working'); b.setAttribute('aria-busy','true'); } } catch(e){} };
+  btnSay('بيجهّز…');
   /* a clip is never a slide: it travels as the file itself. Before this, «جهّز الكاروسيل» on a
      story that held one video drew a still PNG of a frame and called it done. */
   const clips = Studio.items.filter(it => it.kind === 'video');
@@ -1215,6 +1219,7 @@ async function studioBuild(){
     for (let i = 0; i < total; i++){
       const item = work[i];
       if (item.bad) continue;
+      btnSay('بيجهّز ' + (i + 1) + ' من ' + total + '…');
       const el = await studioEl(item);
       const fitD = Studio.fit ? Studio.fitDimsFor(item) : null;
       const W = fitD ? fitD[0] : OW, H = fitD ? fitD[1] : OH;
@@ -1836,7 +1841,7 @@ function viewStudio(){
     ${saved.length ? `<button class="btn tonal block" style="margin-top:14px;justify-content:space-between" onclick="Studio.savedSheet()">
       <span class="row" style="gap:8px">${icon('layers',17)} المحفوظ في الورشة${curRec ? ' · مفتوح: ' + esc(studioTitleOf(curRec)) : ''}</span><b>${saved.length}</b></button>` : ''}
     <div class="section" id="itemsblock" style="margin-top:14px">
-      <div class="sechead"><h2 class="h2"><span class="stepn">1</span>الصور والفيديوهات</h2><span class="muted">${items.length}</span></div>
+      <div class="sechead"><h2 class="h2"><span class="stepn">1</span>الصور والفيديوهات${items.length ? ` <span class="h2count">${isoNums(String(items.length))}</span>` : ''}</h2></div>
       <div class="row" style="gap:8px;flex-wrap:wrap">
         <button class="btn primary grow" onclick="A.studioAddSheet()">${icon('plus',17)} أضف صور أو فيديو</button>
       </div>
@@ -1910,7 +1915,7 @@ function viewStudio(){
 
     <div class="sechead" style="margin-top:18px"><h2 class="h2"><span class="stepn">3</span>جهّز ونزّل</h2></div>
     <div class="row" style="gap:8px;flex-wrap:wrap">
-      <button class="btn primary grow" onclick="A.studioBuild()" ${Studio.busy || !items.length ? 'disabled' : ''}>جهّز الكاروسيل</button>
+      <button id="stbuild" class="btn primary grow stbuild${Studio.busy ? ' working' : ''}" onclick="A.studioBuild()" ${!items.length ? 'disabled' : ''} ${Studio.busy ? 'aria-busy="true"' : ''}>${Studio.busy ? 'بيجهّز…' : 'جهّز الكاروسيل'}</button>
       ${items.length ? `<button class="iconbtn" onclick="Studio.saveAsk()" aria-label="احفظ في الورشة" title="احفظ في الورشة">${icon('download',18)}</button>` : ''}
       ${items.length ? `<button class="iconbtn" onclick="Studio.toPlanner()" aria-label="ضيف للجدول" title="ضيف للجدول">${icon('calendar',18)}</button>` : ''}
     </div>

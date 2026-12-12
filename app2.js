@@ -750,10 +750,7 @@ const A = {
         if (!Drive.connected()) throw new Error('off');
         await Drive.ensureToken();
         const blob = await driveBlob(m.driveId);
-        const u = URL.createObjectURL(blob);
-        const w = window.open(u, '_blank');
-        if (!w){ A.downloadBlob(blob, m.label || 'artdar-file'); }
-        setTimeout(() => URL.revokeObjectURL(u), 120000);
+        handOverFile(blob, m);
         return;
       } catch(e){
         A.mediaRepairSheet(pid, mid, 'الملف في الدرايف، ومش قادر أوصله من الجهاز ده دلوقتي.');
@@ -763,12 +760,7 @@ const A = {
     toast('بيفتح…');
     const blob = await localBlobOf(m);
     if (!blob){ A.mediaRepairSheet(pid, mid, 'مفيش نسخة من الملف على الجهاز، ومش موصول بالدرايف.'); return; }
-    try {
-      const u = URL.createObjectURL(blob);
-      const w = window.open(u, '_blank');
-      if (!w) A.downloadBlob(blob, m.label || 'artdar-file');
-      setTimeout(() => URL.revokeObjectURL(u), 120000);
-    } catch(e){ toast('مش عارف أفتح الملف ده'); }
+    try { handOverFile(blob, m); } catch(e){ toast('مش عارف أفتح الملف ده'); }
   },
   shareBusy: false,
   /* hand the actual PDF to Android's system chooser, one cached copy.
@@ -2003,10 +1995,23 @@ function upBar(){
     const failed = U.failed.size;
     let html = '', cls = '';
     if (U.running && left > 0){
-      html = `<span>${icon('upload',16)} بيرفع ${left === 1 ? 'صورة' : left + ' صور'} على الدرايف — سيب التطبيق مفتوح لحد ما يخلص</span>`;
+      const pr = U.prog && U.prog.total ? Math.min(99, Math.round(U.prog.loaded / U.prog.total * 100)) : null;
+      const pct = pr == null ? '' : (pr >= 99 ? ' · بيتحفظ على الدرايف' : ' · ' + pr + '٪');
+      html = `<span>${icon('upload',16)} بيرفع ${left === 1 ? 'صورة' : left + ' صور'}${pct} — سيب التطبيق مفتوح لحد ما يخلص</span>`;
       cls = 'busy';
     } else if (!U.running && failed){
-      html = `<span>${failed === 1 ? 'صورة' : failed + ' صور'} ما اترفعتش — هتظهر على الجهاز ده بس لحد ما تترفع</span><button type="button" onclick="Up.pump()">جرّب تاني</button>`;
+      let why = '';
+      try {
+        const mid = [...U.failed][0];
+        let err = '';
+        (DB.projects || []).some(p => (p.media || []).some(m => { if (m.id === mid){ err = String(m.driveError || ''); return true; } return false; }));
+        why = /stalled|network|Failed to fetch/i.test(err) ? 'النت وقف وهي بترفع'
+          : /storage_not_connected/.test(err) ? 'الدرايف بتاع التطبيق مش متوصل'
+          : /too_large/.test(err) ? 'الملف أكبر من 95 ميجا'
+          : /storage_failed|drive_/.test(err) ? 'الدرايف رفض الملف'
+          : '';
+      } catch(e){}
+      html = `<span>${failed === 1 ? 'صورة' : failed + ' صور'} ما اترفعتش${why ? ' (' + why + ')' : ''} — هتظهر على الجهاز ده بس لحد ما تترفع</span><button type="button" onclick="Up.pump()">جرّب تاني</button>`;
       cls = 'bad';
     } else if (!U.running && U.sent && Date.now() - U.doneAt < 4000){
       html = `<span>${icon('check',16)} ${U.sent === 1 ? 'الصورة اترفعت — ظاهرة' : U.sent + ' صور اترفعوا — ظاهرين'} على كل أجهزتك</span>`;
@@ -2057,6 +2062,7 @@ const Up = {
         if (!sessionAllowsWrite()){ this.queue.length = 0; this.failed.clear(); break; }
         const job = this.queue.shift();
         const f = this.files.get(job.mid); this.files.delete(job.mid);
+        this.prog = null;
         let res;
         try { res = await Drive.uploadMedia(job.pid, job.mid, f); } catch(e){}
         const p = findProject(job.pid);
@@ -2463,13 +2469,15 @@ const Drive = {
       /* the server's own id is the only one it can answer for: it becomes m.serverId, while
          m.id stays the key of the phone's copy and of the picker. driveId is kept equal to it
          so nothing that asks "has this been stored?" starts a second upload. */
-      m.serverId = sid; m.driveId = sid;
-      m.driveState = 'done'; m.drivePct = 100; delete m.driveError;
+      for (const x of liveMedia(pid, mid, m)){
+        x.serverId = sid; x.driveId = sid;
+        x.driveState = 'done'; x.drivePct = 100; delete x.driveError;
+      }
       UPQ.del(m.id);
       try { await Orig.del(m.id); } catch(e){}
       try { const c = await caches.open(FileCache.name); await c.delete(FileCache.key(m.id)); } catch(e){}
     } catch(e){
-      m.driveState = 'error'; m.driveError = String((e && e.message) || e);
+      for (const x of liveMedia(pid, mid, m)){ x.driveState = 'error'; x.driveError = String((e && e.message) || e); }
     }
     save(); render();
   },
@@ -2513,6 +2521,56 @@ window.isAndroidDevice = isAndroidDevice;
 
 /* The browser's upload path: multipart to POST /api/media. No Google token, no googleapis.com
    call, and the record that comes back is the id the read path uses. */
+/* A file the browser cannot show (Word, Excel, ZIP, DWG, or a damaged file) used to open as
+   a blank white tab. Only what a browser can display opens in a tab; anything else is saved
+   to the phone's downloads, and an empty file says so instead of opening nothing. */
+function handOverFile(blob, m){
+  if (!blob || !blob.size){ toast('الملف ده فاضي أو بايظ — ارفعه تاني من الأصل'); return; }
+  const t = String(blob.type || (m && m.mime) || '').toLowerCase();
+  const name = (m && m.label) || 'artdar-file';
+  const viewable = /^(image|video|audio)\//.test(t) || /pdf/.test(t) || t === 'text/plain';
+  if (!viewable){ A.downloadBlob(blob, name); toast('الملف اتنزّل — افتحه من التنزيلات بالبرنامج بتاعه'); return; }
+  const u = URL.createObjectURL(blob);
+  const w = window.open(u, '_blank');
+  if (!w) A.downloadBlob(blob, name);
+  setTimeout(() => URL.revokeObjectURL(u), 120000);
+}
+/* A sync that lands while a file is uploading rebuilds DB.projects with new objects, so the
+   record held at the start is no longer the one on screen: the result (the server id, or the
+   failure) has to be written to the record as it is NOW, or it is lost and the picture stays
+   «بيرفع» or uploads twice. */
+function liveMedia(pid, mid, held){
+  const out = [held];
+  try {
+    const p = (DB.projects || []).find(x => x.id === pid);
+    const cur = p && (p.media || []).find(x => x.id === mid);
+    if (cur && cur !== held) out.push(cur);
+  } catch(e){}
+  return out;
+}
+/* The upload as XHR, not fetch: fetch cannot say how far a body has gone, so the bar could
+   only say «بيرفع» for as long as it took, and a request that stalled said it for ever.
+   This reports the bytes sent to the bar, and gives up when nothing has moved for 45 s. */
+function upXhr(url, body, ctype, mid){
+  return new Promise((resolve) => {
+    const x = new XMLHttpRequest();
+    let last = Date.now(), done = false;
+    const end = (status, json) => { if (done) return; done = true; clearInterval(watch); resolve({ status, ok: status >= 200 && status < 300, json: json || {} }); };
+    const watch = setInterval(() => { if (Date.now() - last > 45000){ try { x.abort(); } catch(e){} end(0, { error: 'stalled' }); } }, 3000);
+    x.open('POST', url);
+    if (ctype) x.setRequestHeader('content-type', ctype);
+    x.upload.onprogress = (e) => {
+      last = Date.now();
+      try { if (typeof Up !== 'undefined' && e.lengthComputable) { Up.prog = { mid, loaded: e.loaded, total: e.total }; upBar(); } } catch(_){}
+    };
+    x.upload.onload = () => { last = Date.now(); };
+    x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText || '{}'); } catch(e){} end(x.status, j); };
+    x.onerror = () => end(0, { error: 'network' });
+    x.onabort = () => end(0, { error: 'stalled' });
+    x.ontimeout = () => end(0, { error: 'stalled' });
+    try { x.send(body); } catch(e){ end(0, { error: 'network' }); }
+  });
+}
 async function uploadViaServer(p, m, blob){
   const name = (m.label || 'file') + (/jpe?g/i.test(m.mime || '') ? '.jpg' : /png/i.test(m.mime || '') ? '.png' : '');
   const fd = new FormData();
@@ -2530,15 +2588,15 @@ async function uploadViaServer(p, m, blob){
       if (tb && tb.size && tb.size <= 512 * 1024) fd.append('thumb', tb, 'thumb.jpg');
     }
   } catch(e){}
-  let r = await fetch('/api/media', { method: 'POST', body: fd });
-  let j = await r.json().catch(() => ({}));
+  let r = await upXhr('/api/media', fd, null, m && m.id);
+  let j = r.json;
   /* the multipart body did not survive the trip (seen from iPhone Safari): send the file as
      the raw body instead, with the fields in the address. The thumbnail is made by the
      server from Drive in that case. */
   if (r.status === 400 && j && j.error === 'not_multipart'){
     const q = new URLSearchParams({ id: (m && m.id) || '', name, label: m.label || 'ملف', kind: m.kind || 'file', projectId: (p && p.id) || '' });
-    r = await fetch('/api/media?' + q.toString(), { method: 'POST', headers: { 'content-type': m.mime || blob.type || 'application/octet-stream' }, body: blob });
-    j = await r.json().catch(() => ({}));
+    r = await upXhr('/api/media?' + q.toString(), blob, m.mime || blob.type || 'application/octet-stream', m && m.id);
+    j = r.json;
   }
   if (r.status === 401){ try { Session.lost(); } catch(e){} throw new Error('signed_out'); }
   if (!r.ok || !j || !j.ok || !j.media || !j.media.id) throw new Error((j && j.error) || ('media_' + r.status));
