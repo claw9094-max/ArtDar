@@ -99,9 +99,12 @@ def _emblem(img):
         for x in range(w):
             r, g, b = px[x, y]
             a = max(r, g, b)
-            if a <= 12:
+            # one colour on the black band: every stroke white, the gold word and chair
+            # included; the dark grey shading under the roof falls away
+            al = int((a - 45) * 2.4)
+            if al <= 8:
                 continue
-            o[x, y] = (r, g, b, min(255, int(a * 1.25)))
+            o[x, y] = (255, 255, 255, min(255, al))
             if x < minx: minx = x
             if y < miny: miny = y
             if x > maxx: maxx = x

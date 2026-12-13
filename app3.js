@@ -964,9 +964,11 @@ function studioDraw(ctx, W, H, el, idx, total, place, mode){
 }
 
 /* one bar geometry for both frames: same thickness, emblem size, font, size and tracking */
-const BARBAND = { thick: 0.048, fs: 0.42, ls: 0.22, emblem: 0.74, pad: 1.0, optical: 0.06 };
+/* a thin signature band: 3.4% of the picture's height, the white emblem nearly its full
+   height, the name in Montserrat SemiBold */
+const BARBAND = { thick: 0.034, fs: 0.48, ls: 0.20, emblem: 0.90, pad: 1.0, optical: 0.03 };
 
-function barFont(fs){ return '500 ' + Math.round(fs) + 'px "ArtDar Bar", system-ui, sans-serif'; }
+function barFont(fs){ return '600 ' + Math.round(fs) + 'px "ArtDar Bar", system-ui, sans-serif'; }
 
 function frameCounter(ctx, W, H, idx, total){
   if (Studio.exporting) return;   /* on-screen indicator only, never in the file */
@@ -2080,7 +2082,10 @@ function loadMarks(){
   });
   window.__marksPromise = Promise.all([
     one(window.ARTDAR_EMBLEM_SRC),
-    one(window.ARTDAR_LOGO_CANVAS_SRC || window.ARTDAR_LOGO_SRC)
+    one(window.ARTDAR_LOGO_CANVAS_SRC || window.ARTDAR_LOGO_SRC),
+    /* a canvas never asks for a web font by itself: without this the first export after a
+       launch drew the band's name in the fallback face */
+    (document.fonts && document.fonts.load ? document.fonts.load('600 40px "ArtDar Bar"').catch(() => null) : null)
   ]).then(([em, lg]) => {
     if (em) window.ARTDAR_EMBLEM_EL = em;
     if (lg) window.ARTDAR_LOGO_EL = lg;
