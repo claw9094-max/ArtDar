@@ -3203,6 +3203,13 @@ function depthOf(h){
   if (h.indexOf('/post/') === 0) return 3;
   return 1;
 }
+/* where a screen opens: going deeper (a project from the grid, a post from the planner) always
+   starts at the top; only coming back up returns to where he was. Restoring the old offset on
+   the way in opened a project he had scrolled before with its back arrow and title cut off. */
+function scrollFor(to, from){
+  if (depthOf(to) > depthOf(from || '/')) return 0;
+  return scrollMem[to] || 0;
+}
 function animateView(v, from, to){
   if (!v) return;
   const dir = depthOf(to) < depthOf(from) ? 'rt-back' : 'rt-fwd';
@@ -3254,7 +3261,7 @@ function render(){
     routeCache.delete(hash);
     if (!sheetOpen) closeSheet();
     prevPath = hash === '' ? '/' : hash;
-    const y = changed ? (scrollMem[hash] || 0) : (v0 ? v0.scrollTop : 0);
+    const y = changed ? scrollFor(hash, curRoute) : (v0 ? v0.scrollTop : 0);
     curRoute = hash;
     v0.classList.remove('route');
     if (hash.startsWith('/studio')) requestAnimationFrame(() => { try { studioDrawPreviews(); } catch(e){} });
@@ -3299,7 +3306,7 @@ function render(){
   if (changed) animateView(v, curRoute, hash);
   if (!sheetOpen) closeSheet();
   prevPath = hash === '' ? '/' : hash;
-  const y = changed ? (scrollMem[hash] || 0) : (v ? v.scrollTop : 0);
+  const y = changed ? scrollFor(hash, curRoute) : (v ? v.scrollTop : 0);
   curRoute = hash;
   try { navPaint(); } catch(e){}
   requestAnimationFrame(() => { if (v) v.scrollTop = y; });

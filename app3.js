@@ -1194,8 +1194,23 @@ async function studioBuild(){
        with a raw code in the toast: now it is skipped by name and the rest still exports. */
     const dims = [];
     const skipped = [];
+    /* the originals come from Drive one by one, and that wait was most of the 30-45 s: fetch
+       them three at a time up front (driveBlob keeps each one), then measure and draw */
+    {
+      const ids = work.map(it => it.m && !it.url && it.m.driveId).filter(Boolean);
+      let next = 0, got = 0;
+      const lane = async () => {
+        while (next < ids.length){
+          const id = ids[next++];
+          try { await driveBlob(id); } catch(e){}
+          got++; btnSay('بيجيب الصور ' + got + ' من ' + ids.length + '…');
+        }
+      };
+      if (ids.length){ btnSay('بيجيب الصور 0 من ' + ids.length + '…'); await Promise.all([lane(), lane(), lane()]); }
+    }
     for (let i = 0; i < total; i++){
       const it = work[i];
+      btnSay('بيقيس ' + (i + 1) + ' من ' + total + '…');
       let el = null;
       try {
         el = await studioEl(it);
@@ -1219,7 +1234,7 @@ async function studioBuild(){
     for (let i = 0; i < total; i++){
       const item = work[i];
       if (item.bad) continue;
-      btnSay('بيجهّز ' + (i + 1) + ' من ' + total + '…');
+      btnSay('بيرسم ' + (i + 1) + ' من ' + total + '…');
       const el = await studioEl(item);
       const fitD = Studio.fit ? Studio.fitDimsFor(item) : null;
       const W = fitD ? fitD[0] : OW, H = fitD ? fitD[1] : OH;
@@ -1244,6 +1259,8 @@ async function studioBuild(){
     Studio.exporting = false;
     Studio.busy = false;
     A.studioRerender();
+    /* the finished slides sit below the fold: bring them up instead of leaving him to guess */
+    if (made.length) setTimeout(() => { try { const r = document.getElementById('resblock'); if (r) r.scrollIntoView({ behavior:'smooth', block:'start' }); } catch(e){} }, 120);
     const names = (skipped || []).slice(0, 3).map(n => '«' + n + '»').join(' · ');
     const tail = skipped && skipped.length
       ? (skipped.length === 1

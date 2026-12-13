@@ -1214,13 +1214,17 @@ window.ApiWrite = {
   /* one push per quiet moment, never one per keystroke */
   soon(){
     if (!(ApiRead && ApiRead.on)) return;
-    if (typeof Session !== 'undefined' && (!Session.signedIn() || !Session.sid())) return;
+    /* the request is authorised by the cookie, not by the copy of the sid in localStorage:
+       a missing copy used to make every save skip the server without a word */
+    if (typeof Session !== 'undefined' && !Session.signedIn()) return;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => { this.timer = null; this.push().catch(() => {}); }, 900);
   },
   async push(){
-    if (!(ApiRead && ApiRead.on) || this.pending) return { skipped: true };
-    if (typeof Session !== 'undefined' && (!Session.signedIn() || !Session.sid())) return { skipped: true };
+    if (!(ApiRead && ApiRead.on)) return { skipped: true };
+    /* a save during a push is not dropped: it goes right after this one */
+    if (this.pending){ this._again = true; return { skipped: true }; }
+    if (typeof Session !== 'undefined' && !Session.signedIn()) return { skipped: true };
     /* the fingerprints belong to one signed-in identity: a different session on this device
        must push everything again, or its records never reach the server */
     const sidNow = (typeof Session !== 'undefined' && Session.sid) ? String(Session.sid() || '') : '';
@@ -1257,6 +1261,7 @@ window.ApiWrite = {
       return { error: this.lastError };
     } finally {
       this.pending = false;
+      if (this._again){ this._again = false; this.soon(); }
     }
   }
 };
